@@ -1,5 +1,12 @@
 # CollegeOS changelog
 
+## 1.17.0+38 — 5 December 2026
+
+- Upgraded the **bottom navigation bar** to an expanding-label dock with custom nav icons, horizontal swipe-between-tabs, and subtle haptic feedback.
+- Fitted the **original CollegeOS launcher icon** cleanly across adaptive (foreground/background/monochrome) and legacy Android icon densities.
+- Upgraded the **home-screen widget** in place to show the current or next class and today's timetable alongside attendance, with offline-safe timeline resolution.
+- Merged **offline notification reliability** improvements (Boot/Exact-alarm scheduling, reminder health diagnostics in Settings) on top of 1.16.0.
+
 ## 1.16.0+37 — 1 November 2026
 
 - Added **Feedback & ideas** (Settings → Tools & Data): send a bug report, an idea or anything else, with an optional 1–5 star rating, optional contact and up to 3 screenshots (picked with `image_picker`, compressed on the device). An "Included with your report" box shows the app version, device model and Android version that go with it, with a toggle to leave device info out. People can add their name or switch on **Send anonymously**, which clears and locks the name and contact fields so neither is sent (the server also discards them). Nothing else leaves the device: there is no login, only a random install id kept locally.
