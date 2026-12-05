@@ -21,6 +21,7 @@ final class AndroidNotificationPlatform implements NotificationPlatform {
     'collegeos_reminders_v3',
   ];
   static const _testNotificationId = 2147483000;
+  static const _testReminderId = 2147483001;
   static const _settingsChannel = MethodChannel(
     'com.collegeos.app/notifications',
   );
@@ -132,35 +133,54 @@ final class AndroidNotificationPlatform implements NotificationPlatform {
   @override
   Future<void> schedule(CollegeOsNotification notification) async {
     await _ensureInitialized();
-    final android = _plugin
-        .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >();
-    // USE_EXACT_ALARM (Android 13+) and SCHEDULE_EXACT_ALARM (Android 12/12L)
-    // make this true on a normal install. An inexact alarm is only the last
-    // resort: Doze holds it until the phone next wakes, which offline can be
-    // hours, so a reminder would appear to need the internet.
-    final exactAlarmAllowed =
-        await android?.canScheduleExactNotifications() ?? true;
-    final scheduledDate = tz.TZDateTime.from(
-      notification.scheduledAt,
-      tz.local,
+    await _scheduleExactWithFallback(
+      id: notificationId(notification.type, notification.entityId),
+      title: notification.title,
+      body: notification.body,
+      at: notification.scheduledAt,
+      payload: notificationPayload(notification.type, notification.entityId),
     );
-    final id = notificationId(notification.type, notification.entityId);
-    final payload = notificationPayload(
-      notification.type,
-      notification.entityId,
+  }
+
+  @override
+  Future<void> scheduleTestReminder(DateTime at) async {
+    await _ensureInitialized();
+    await _plugin.cancel(id: _testReminderId);
+    // Same path as a real class reminder, so the test proves what the
+    // reminders themselves will do.
+    await _scheduleExactWithFallback(
+      id: _testReminderId,
+      title: 'CollegeOS test reminder',
+      body: 'Class reminders are reaching this phone on time.',
+      at: at,
     );
+  }
+
+  /// The one scheduling path for every reminder.
+  ///
+  /// USE_EXACT_ALARM (Android 13+) and SCHEDULE_EXACT_ALARM (Android 12/12L)
+  /// make exact access available on a normal install. An inexact alarm is
+  /// only the last resort: Doze holds it until the phone next wakes, which
+  /// offline can be hours, so a reminder would appear to need the internet.
+  Future<void> _scheduleExactWithFallback({
+    required int id,
+    required String title,
+    required String body,
+    required DateTime at,
+    String? payload,
+  }) async {
+    final scheduledDate = tz.TZDateTime.from(at, tz.local);
     Future<void> scheduleWith(AndroidScheduleMode mode) =>
         _plugin.zonedSchedule(
           id: id,
-          title: notification.title,
-          body: notification.body,
+          title: title,
+          body: body,
           scheduledDate: scheduledDate,
           notificationDetails: _details,
           androidScheduleMode: mode,
           payload: payload,
         );
+    final exactAlarmAllowed = await canScheduleExactAlarms() ?? true;
     if (!exactAlarmAllowed) {
       await scheduleWith(AndroidScheduleMode.inexactAllowWhileIdle);
       return;
@@ -173,6 +193,55 @@ final class AndroidNotificationPlatform implements NotificationPlatform {
       // rather than lose it.
       await scheduleWith(AndroidScheduleMode.inexactAllowWhileIdle);
     }
+  }
+
+  @override
+  Future<bool?> canScheduleExactAlarms() async {
+    await _ensureInitialized();
+    final android = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    if (android == null) return null;
+    return android.canScheduleExactNotifications();
+  }
+
+  @override
+  Future<ReminderDeliveryHealth> deliveryHealth() async {
+    bool? notificationsAllowed;
+    try {
+      notificationsAllowed = await notificationsEnabled();
+    } catch (_) {}
+    bool? exact;
+    try {
+      exact = await canScheduleExactAlarms();
+    } catch (_) {}
+    Map<String, Object?>? native;
+    try {
+      native = await _settingsChannel.invokeMapMethod<String, Object?>(
+        'getReminderHealth',
+      );
+    } on PlatformException {
+      native = null;
+    } on MissingPluginException {
+      native = null;
+    }
+    return (
+      notificationsAllowed: notificationsAllowed,
+      exactAlarmsAllowed: exact ?? native?['exactAlarmsAllowed'] as bool?,
+      batteryUnrestricted: native?['ignoringBatteryOptimizations'] as bool?,
+      manufacturer: native?['manufacturer'] as String?,
+    );
+  }
+
+  @override
+  Future<void> requestBatteryOptimizationExemption() async {
+    await _settingsChannel.invokeMethod('requestIgnoreBatteryOptimizations');
+  }
+
+  @override
+  Future<void> openBackgroundStartSettings() async {
+    await _settingsChannel.invokeMethod('openBackgroundStartSettings');
   }
 
   @override

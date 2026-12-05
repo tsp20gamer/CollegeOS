@@ -1,12 +1,15 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:college_os/core/routing/tab_swipe.dart';
 import 'package:college_os/core/theme/animation_tokens.dart';
 import 'package:college_os/core/theme/color_tokens.dart';
 import 'package:college_os/core/theme/dimensions.dart';
 import 'package:college_os/core/theme/radius.dart';
 import 'package:college_os/core/theme/spacing.dart';
-import 'package:college_os/shared/widgets/dock_lottie_icon.dart';
+import 'package:college_os/shared/widgets/college_nav_icons.dart';
 import 'package:college_os/shared/widgets/press_scale.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -48,9 +51,45 @@ const Color _lightGlassFill = Color(0xBFFFFFFF);
 const Color _darkGlassRim = Color(0x14FFFFFF);
 const Color _lightGlassRim = Color(0x0F000000);
 
-/// The active destination's dot.
-const double _dockDotSize = 4;
-const double _dockDotHiddenScale = .2;
+/// Height of the selected destination's pill.
+const double _pillHeight = 44;
+
+/// Room between the pill's edge and its icon or name.
+const double _pillHorizontalPadding = 12;
+
+/// Space between the selected icon and its name.
+const double _pillIconLabelGap = 8;
+
+/// Size of every destination's glyph box.
+const double _pillIconSize = 24;
+
+/// Extra width a slot gains beyond its name, so the pill never touches the
+/// neighbouring icons.
+const double _pillSlack = 20;
+
+/// Smallest gap kept between a pill and its slot's edges.
+const double _pillOuterInset = 2;
+
+/// Share of a pill's opening before its name starts to fade in.
+const double _labelRevealStart = .5;
+
+/// How far the name slides in from behind the icon.
+const double _pillLabelSlide = 8;
+
+/// Type size of the name inside the pill.
+const double _pillLabelFontSize = 13;
+
+/// Horizontal room between the dock's rim and the first and last slots.
+const double _dockInnerPadding = 6;
+
+/// Narrowest an icon-only slot may get before names are capped.
+const double _minSlotWidth = 44;
+
+/// How far the page drifts with the finger during a tab swipe, at a full tab.
+///
+/// Only a hint of movement: the page itself does not slide out, the nav pill
+/// is what tracks the finger.
+const double _swipeContentDrift = 28;
 
 /// The feature each destination represents, in navigation order.
 AppFeature featureForIndex(int index) => AppFeature.values[index];
@@ -67,16 +106,22 @@ class NavigationShell extends StatefulWidget {
 }
 
 class _NavigationShellState extends State<NavigationShell>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final _transition = AnimationController(
     vsync: this,
     duration: AppDurations.fast,
     value: 1,
   );
-  late final _slide = Tween<Offset>(
+
+  /// Where the incoming page starts: from the right when moving to a later
+  /// tab, from the left when moving to an earlier one.
+  final _slideTween = Tween<Offset>(
     begin: const Offset(AppMotion.dockPageSlideFraction, 0),
     end: Offset.zero,
-  ).chain(CurveTween(curve: AppCurves.standard)).animate(_transition);
+  );
+  late final _slide = _slideTween
+      .chain(CurveTween(curve: AppCurves.standard))
+      .animate(_transition);
   late final _fade = Tween<double>(
     begin: AppMotion.dockPageFadeOutOpacity,
     end: 1.0,
@@ -85,6 +130,24 @@ class _NavigationShellState extends State<NavigationShell>
   /// Tracks the dock's visibility for hide-on-scroll.
   final ValueNotifier<bool> _dockVisible = ValueNotifier(true);
 
+  /// A horizontal swipe on the content, shared with the dock so its pill
+  /// follows the finger.
+  final _swipe = TabSwipeController();
+
+  /// Brings the page's small swipe drift back to rest when a swipe is let go
+  /// without changing tab.
+  late final _driftBack = AnimationController(
+    vsync: this,
+    duration: AppDurations.dockExpand,
+  );
+  double _driftAtRelease = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _swipe.addListener(_handleSwipe);
+  }
+
   bool get _reduceMotion =>
       MediaQuery.disableAnimationsOf(context) ||
       MediaQuery.accessibleNavigationOf(context);
@@ -92,9 +155,15 @@ class _NavigationShellState extends State<NavigationShell>
   @override
   void didUpdateWidget(covariant NavigationShell oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.navigationShell.currentIndex !=
-            widget.navigationShell.currentIndex &&
-        !_reduceMotion) {
+    final from = oldWidget.navigationShell.currentIndex;
+    final to = widget.navigationShell.currentIndex;
+    if (from != to && !_reduceMotion) {
+      final towardsLater = to > from;
+      final ltr = Directionality.of(context) == TextDirection.ltr;
+      _slideTween.begin = Offset(
+        (towardsLater == ltr ? 1 : -1) * AppMotion.dockPageSlideFraction,
+        0,
+      );
       _transition.forward(from: 0);
       // Always show dock when switching tabs.
       _dockVisible.value = true;
@@ -103,9 +172,70 @@ class _NavigationShellState extends State<NavigationShell>
 
   @override
   void dispose() {
+    _swipe
+      ..removeListener(_handleSwipe)
+      ..dispose();
+    _driftBack.dispose();
     _transition.dispose();
     _dockVisible.dispose();
     super.dispose();
+  }
+
+  /// The page's sideways drift for the swipe in progress (or settling).
+  double get _drift {
+    if (_reduceMotion) return 0;
+    final position = _swipe.position;
+    if (position != null) {
+      final ltr = Directionality.of(context) == TextDirection.ltr;
+      final delta = position - widget.navigationShell.currentIndex;
+      return (ltr ? -1 : 1) * delta.clamp(-1.0, 1.0) * _swipeContentDrift;
+    }
+    if (!_driftBack.isAnimating) return 0;
+    return _driftAtRelease *
+        (1 - AppCurves.dockExpand.transform(_driftBack.value));
+  }
+
+  void _handleSwipe() {
+    if (_swipe.isDragging) {
+      _lastDragPosition = _swipe.position!;
+      // The dock may be tucked away by hide-on-scroll; a swipe brings it back
+      // so the pill can be seen following the finger.
+      _dockVisible.value = true;
+      _driftBack.stop();
+      return;
+    }
+    final settlingHere =
+        _swipe.settleTarget == widget.navigationShell.currentIndex;
+    if (settlingHere && !_reduceMotion) {
+      // Let go short of the next tab: ease the page back to rest. (A swipe
+      // that changes tab hands over to the incoming page's own motion.)
+      final ltr = Directionality.of(context) == TextDirection.ltr;
+      _driftAtRelease = _lastDrift(ltr);
+      _driftBack.forward(from: 0);
+    }
+  }
+
+  double _lastDragPosition = 0;
+
+  double _lastDrift(bool ltr) {
+    final delta = _lastDragPosition - widget.navigationShell.currentIndex;
+    return (ltr ? -1 : 1) * delta.clamp(-1.0, 1.0) * _swipeContentDrift;
+  }
+
+  /// Whether a touch at [globalPosition] may start a tab swipe.
+  ///
+  /// Only on a tab's own root page (a detail page pushed inside the tab keeps
+  /// its own horizontal gestures and back behaviour), and never inside the
+  /// strips Android reserves for its back gesture.
+  bool _canStartSwipe(Offset globalPosition) {
+    final shell = widget.navigationShell;
+    final branch = shell.route.branches[shell.currentIndex];
+    if (branch.navigatorKey.currentState?.canPop() ?? false) return false;
+    final width = MediaQuery.sizeOf(context).width;
+    final gestureInsets = MediaQuery.systemGestureInsetsOf(context);
+    if (globalPosition.dx < gestureInsets.left) return false;
+    if (globalPosition.dx > width - gestureInsets.right) return false;
+    return true;
   }
 
   bool _handleScrollNotification(ScrollNotification notification) {
@@ -131,13 +261,31 @@ class _NavigationShellState extends State<NavigationShell>
       child: Scaffold(
         key: const Key('navigation_shell_scaffold'),
         extendBody: true,
-        body: ClipRect(
-          child: FadeTransition(
-            opacity: _fade,
-            child: SlideTransition(
-              key: const Key('dock_page_motion'),
-              position: _slide,
-              child: RepaintBoundary(child: widget.navigationShell),
+        body: TabSwipeDetector(
+          key: const Key('tab_swipe_detector'),
+          controller: _swipe,
+          currentIndex: currentIndex,
+          count: CollegeNavigationBar.destinations.length,
+          canStart: _canStartSwipe,
+          onSwipe: _selectDestination,
+          child: ClipRect(
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_swipe, _driftBack]),
+              builder: (context, child) {
+                return Transform.translate(
+                  key: const Key('tab_swipe_drift'),
+                  offset: Offset(_drift, 0),
+                  child: child,
+                );
+              },
+              child: FadeTransition(
+                opacity: _fade,
+                child: SlideTransition(
+                  key: const Key('dock_page_motion'),
+                  position: _slide,
+                  child: RepaintBoundary(child: widget.navigationShell),
+                ),
+              ),
             ),
           ),
         ),
@@ -147,17 +295,23 @@ class _NavigationShellState extends State<NavigationShell>
           child: CollegeNavigationBar(
             selectedIndex: currentIndex,
             onSelected: _selectDestination,
+            swipe: _swipe,
           ),
         ),
       ),
     );
   }
 
+  /// Every tab change, by tap or by swipe, goes through here.
+  ///
+  /// A light selection tick marks a real change of tab; re-tapping the open
+  /// tab (which returns it to its first page) stays silent. The app has no
+  /// in-app haptics switch, and Android itself drops this tick when the
+  /// phone's touch-feedback setting is off.
   void _selectDestination(int index) {
-    widget.navigationShell.goBranch(
-      index,
-      initialLocation: index == widget.navigationShell.currentIndex,
-    );
+    final current = widget.navigationShell.currentIndex;
+    if (index != current) HapticFeedback.selectionClick();
+    widget.navigationShell.goBranch(index, initialLocation: index == current);
   }
 }
 
@@ -197,104 +351,173 @@ class _AnimatedDockVisibility extends StatelessWidget {
   }
 }
 
-// ─── Floating Glass Dock ─────────────────────────────────────────────────
+// ─── Floating Glass Dock: Expanding Label ────────────────────────────────
 
-/// The app's floating navigation dock.
+/// The app's floating navigation dock, in the "expanding label" style.
 ///
-/// A translucent, blurred strip that hovers above the content instead of being
-/// attached to the screen edge. Five equal destinations, always labelled:
-/// - the selected destination is a cobalt icon, a cobalt label and a micro dot
-/// - the newly selected icon plays its bundled animation once while it pops,
-///   lifts and settles; nothing else animates
-/// - the page keeps its short translation and fade behind the dock
-class CollegeNavigationBar extends StatelessWidget {
+/// A translucent, blurred strip that hovers above the content. The selected
+/// destination grows into a tinted pill that carries its icon and its name;
+/// every other destination shrinks to a plain icon:
+/// - choosing a destination widens its pill while the old pill narrows, both
+///   in one motion, so the row never jumps and the dock keeps its width;
+/// - the old label fades out first and the new one slides in once its pill
+///   has room, so two names are never fighting for the same space;
+/// - the icon turns from outline to solid as its pill opens (and back as it
+///   closes), with a slight swell mid-way;
+/// - reduced motion swaps instantly, with no width, fade or icon animation.
+class CollegeNavigationBar extends StatefulWidget {
   const CollegeNavigationBar({
     required this.selectedIndex,
     required this.onSelected,
+    this.swipe,
     super.key,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 
-  // Each destination carries the animation that stands in for its glyph plus
-  // the Material pair kept as the reduced-motion and load-failure fallback.
-  //
-  // The five animations are one drawn family on a 36 px canvas, but their held
-  // frames still draw their subjects at different sizes, so `glyphScale` is
-  // measured per animation until every subject covers the same 19 px inside
-  // the 24 px slot — one visual weight across the row. Their first frame is
-  // deliberately blank — every stroke draws itself in — so `restAt` is the
-  // finished frame: an unselected destination is a still, complete icon and
-  // choosing it replays the drawing.
-  //
-  // Every line also carries a soft glow stroke painted at 28 % opacity and
-  // roughly twice the stroke's own width. That halo is part of the family's
-  // weight: without it (as the calendar was drawn) one glyph reads visibly
-  // lighter and smaller than the other four.
-  //
-  // The artwork is authored in a cyan→cobalt→violet gradient; the dock still
-  // flattens it to its single accent with the `srcIn` filter, exactly as it did
-  // for the previous set, so five palettes keep speaking one accent in both
-  // themes.
+  /// A swipe across the content. While a finger is down the pill follows it:
+  /// its place and width, the icon fill and the name all track the drag; on
+  /// release it settles with the usual 360 ms motion. Under reduce motion the
+  /// pill stays put during the drag and simply switches on release.
+  final TabSwipeController? swipe;
+
+  // Each destination carries its CollegeOS glyph (college_nav_icons.dart): one
+  // hand-drawn family on a 24-unit grid with a shared 1.75 dp stroke, round
+  // caps and joins and matched optical size. A destination's glyph is its
+  // outline while it is an icon-only slot and turns solid as its pill opens,
+  // driven by the same expansion as the pill, so the icon never runs ahead of
+  // or behind the motion around it (and simply snaps under reduce motion).
   static const destinations =
-      <
-        ({
-          String label,
-          IconData icon,
-          IconData selectedIcon,
-          String lottie,
-          double glyphScale,
-          double restAt,
-          Key key,
-        })
-      >[
-        (
-          label: 'Home',
-          icon: Icons.space_dashboard_outlined,
-          selectedIcon: Icons.space_dashboard_rounded,
-          lottie: 'assets/lottie/home.json',
-          glyphScale: .98,
-          restAt: 1,
-          key: Key('nav_home'),
-        ),
+      <({String label, CollegeNavGlyph glyph, Key key})>[
+        (label: 'Home', glyph: CollegeNavGlyph.home, key: Key('nav_home')),
         (
           label: 'Attendance',
-          icon: Icons.fact_check_outlined,
-          selectedIcon: Icons.fact_check_rounded,
-          lottie: 'assets/lottie/tasks.json',
-          glyphScale: .97,
-          restAt: 1,
+          glyph: CollegeNavGlyph.attendance,
           key: Key('nav_attendance'),
         ),
         (
           label: 'Timetable',
-          icon: Icons.calendar_view_week_outlined,
-          selectedIcon: Icons.calendar_view_week_rounded,
-          lottie: 'assets/lottie/calendar.json',
-          glyphScale: 1.05,
-          restAt: 1,
+          glyph: CollegeNavGlyph.timetable,
           key: Key('nav_timetable'),
         ),
-        (
-          label: 'Tasks',
-          icon: Icons.task_alt_outlined,
-          selectedIcon: Icons.task_alt_rounded,
-          lottie: 'assets/lottie/completed.json',
-          glyphScale: 1.11,
-          restAt: 1,
-          key: Key('nav_tasks'),
-        ),
-        (
-          label: 'Notes',
-          icon: Icons.menu_book_outlined,
-          selectedIcon: Icons.menu_book_rounded,
-          lottie: 'assets/lottie/library.json',
-          glyphScale: 1.13,
-          restAt: 1,
-          key: Key('nav_notes'),
-        ),
+        (label: 'Tasks', glyph: CollegeNavGlyph.tasks, key: Key('nav_tasks')),
+        (label: 'Notes', glyph: CollegeNavGlyph.notes, key: Key('nav_notes')),
       ];
+
+  /// The label style every pill uses, before the dock's text-scale clamp.
+  static TextStyle labelStyle(ThemeData theme) =>
+      (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+        fontSize: _pillLabelFontSize,
+        fontWeight: FontWeight.w600,
+        letterSpacing: _dockLabelLetterSpacing,
+        height: 1.1,
+      );
+
+  @override
+  State<CollegeNavigationBar> createState() => _CollegeNavigationBarState();
+}
+
+class _CollegeNavigationBarState extends State<CollegeNavigationBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _expand = AnimationController(
+    vsync: this,
+    duration: AppDurations.dockExpand,
+    value: 1,
+  );
+
+  /// How expanded each destination was when the current motion started.
+  late List<double> _from = _expansionsFor(widget.selectedIndex);
+
+  /// How expanded each destination is when the current motion ends.
+  late List<double> _to = _from;
+
+  static List<double> _expansionsFor(int selected) => [
+    for (var i = 0; i < CollegeNavigationBar.destinations.length; i++)
+      i == selected ? 1.0 : 0.0,
+  ];
+
+  bool get _reduceMotion =>
+      MediaQuery.disableAnimationsOf(context) ||
+      MediaQuery.accessibleNavigationOf(context);
+
+  /// The last expansions drawn under the finger, so a release settles from
+  /// exactly where the pill was left.
+  List<double>? _underFinger;
+
+  /// Expansions with the selection at fractional [position]: the two tabs
+  /// either side of the finger share one pill between them.
+  static List<double> _expansionsAt(double position) => [
+    for (var i = 0; i < CollegeNavigationBar.destinations.length; i++)
+      (1 - (position - i).abs()).clamp(0.0, 1.0),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.swipe?.addListener(_handleSwipe);
+  }
+
+  void _handleSwipe() {
+    final swipe = widget.swipe!;
+    if (swipe.isDragging) {
+      if (_reduceMotion) return;
+      _expand.stop();
+      _underFinger = _expansionsAt(swipe.position!);
+      return;
+    }
+    // Released: settle from under the finger to the tab the swipe chose.
+    final target = swipe.settleTarget ?? widget.selectedIndex;
+    _from = _underFinger ?? _expansions;
+    _underFinger = null;
+    _to = _expansionsFor(target);
+    if (_reduceMotion) {
+      _expand.value = 1;
+    } else {
+      _expand.forward(from: 0);
+    }
+  }
+
+  /// Current expansion of every destination, 0 (icon only) to 1 (full pill).
+  List<double> get _expansions {
+    final underFinger = _underFinger;
+    if (underFinger != null) return underFinger;
+    final t = AppCurves.dockExpand.transform(_expand.value);
+    return [
+      for (var i = 0; i < _to.length; i++) _from[i] + (_to[i] - _from[i]) * t,
+    ];
+  }
+
+  @override
+  void didUpdateWidget(covariant CollegeNavigationBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.swipe != widget.swipe) {
+      oldWidget.swipe?.removeListener(_handleSwipe);
+      widget.swipe?.addListener(_handleSwipe);
+    }
+    if (oldWidget.selectedIndex == widget.selectedIndex) return;
+    // A swipe already sent the pill on its way to this tab.
+    if (listEquals(_to, _expansionsFor(widget.selectedIndex)) &&
+        _underFinger == null) {
+      return;
+    }
+    // Start from wherever the row is now, so a tap mid-motion retargets
+    // smoothly instead of snapping back first.
+    _from = _expansions;
+    _to = _expansionsFor(widget.selectedIndex);
+    if (_reduceMotion) {
+      _expand.value = 1;
+    } else {
+      _expand.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.swipe?.removeListener(_handleSwipe);
+    _expand.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -305,13 +528,22 @@ class CollegeNavigationBar extends StatelessWidget {
     final accent =
         theme
             .extension<FeatureColors>()
-            ?.of(featureForIndex(selectedIndex))
+            ?.of(featureForIndex(widget.selectedIndex))
             .accent ??
         theme.colorScheme.primary;
-    final reduceMotion =
-        MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context);
+    final palette = _PillPalette.resolve(
+      accent: accent,
+      isDark: isDark,
+      inactive: theme.colorScheme.onSurfaceVariant,
+    );
     final systemInset = MediaQuery.paddingOf(context).bottom;
+    final textScaler = MediaQuery.textScalerOf(
+      context,
+    ).clamp(maxScaleFactor: _maxLabelTextScaleFactor);
+    final labelStyle = CollegeNavigationBar.labelStyle(
+      theme,
+    ).copyWith(color: palette.foreground);
+    const destinations = CollegeNavigationBar.destinations;
 
     return Semantics(
       container: true,
@@ -359,43 +591,54 @@ class CollegeNavigationBar extends StatelessWidget {
                 ),
                 child: SizedBox(
                   height: AppLayout.navigationBarHeight,
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      // Every destination is stretched to the same slot, so the
-                      // labels share one type size measured against the widest
-                      // of them instead of each shrinking on its own.
-                      final labelFontSize = _sharedLabelFontSize(
-                        context: context,
-                        style: theme.textTheme.labelMedium ?? const TextStyle(),
-                        slotWidth: constraints.maxWidth / destinations.length,
-                      );
-                      return Row(
-                        children: [
-                          for (
-                            var index = 0;
-                            index < destinations.length;
-                            index++
-                          )
-                            Expanded(
-                              child: _NavigationDestination(
-                                key: destinations[index].key,
-                                index: index,
-                                label: destinations[index].label,
-                                icon: destinations[index].icon,
-                                selectedIcon: destinations[index].selectedIcon,
-                                lottie: destinations[index].lottie,
-                                glyphScale: destinations[index].glyphScale,
-                                restAt: destinations[index].restAt,
-                                labelFontSize: labelFontSize,
-                                selected: selectedIndex == index,
-                                reduceMotion: reduceMotion,
-                                accent: accent,
-                                onTap: () => onSelected(index),
-                              ),
-                            ),
-                        ],
-                      );
-                    },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: _dockInnerPadding,
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final labelWidths = _labelWidths(
+                          style: labelStyle,
+                          textScaler: textScaler,
+                          rowWidth: constraints.maxWidth,
+                        );
+                        return AnimatedBuilder(
+                          animation: Listenable.merge([_expand, widget.swipe]),
+                          builder: (context, _) {
+                            final expansions = _expansions;
+                            final slots = _slotWidths(
+                              rowWidth: constraints.maxWidth,
+                              labelWidths: labelWidths,
+                              expansions: expansions,
+                            );
+                            return Row(
+                              children: [
+                                for (
+                                  var index = 0;
+                                  index < destinations.length;
+                                  index++
+                                )
+                                  SizedBox(
+                                    width: slots[index],
+                                    child: _ExpandingDestination(
+                                      key: destinations[index].key,
+                                      index: index,
+                                      label: destinations[index].label,
+                                      glyph: destinations[index].glyph,
+                                      selected: widget.selectedIndex == index,
+                                      expansion: expansions[index],
+                                      labelWidth: labelWidths[index],
+                                      labelStyle: labelStyle,
+                                      palette: palette,
+                                      onTap: () => widget.onSelected(index),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
@@ -405,171 +648,241 @@ class CollegeNavigationBar extends StatelessWidget {
       ),
     );
   }
+
+  /// The width each destination's name needs inside its pill.
+  ///
+  /// Names are measured at the clamped text scale the pill renders with. If
+  /// the screen is too narrow for the widest name next to four icon slots,
+  /// every name is capped to the room there is (and drawn scaled down), so the
+  /// row never overflows; with no room at all the dock falls back to icons.
+  List<double> _labelWidths({
+    required TextStyle style,
+    required TextScaler textScaler,
+    required double rowWidth,
+  }) {
+    const destinations = CollegeNavigationBar.destinations;
+    final cap =
+        rowWidth -
+        destinations.length * _minSlotWidth -
+        _pillIconLabelGap -
+        _pillSlack;
+    final painter = TextPainter(
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      textScaler: textScaler,
+    );
+    final widths = <double>[];
+    for (final destination in destinations) {
+      painter.text = TextSpan(text: destination.label, style: style);
+      painter.layout();
+      final measured = painter.width.ceilToDouble();
+      widths.add(cap <= 0 ? 0 : math.min(measured, cap));
+    }
+    painter.dispose();
+    return widths;
+  }
+
+  /// Splits the row between the destinations for the current expansions.
+  ///
+  /// Each destination gets an equal share of what is left after the expanded
+  /// pills take their extra room, so the row always fills the dock exactly —
+  /// one pill growing is paid for by every other slot narrowing a little.
+  List<double> _slotWidths({
+    required double rowWidth,
+    required List<double> labelWidths,
+    required List<double> expansions,
+  }) {
+    final extras = [
+      for (var i = 0; i < labelWidths.length; i++)
+        labelWidths[i] <= 0
+            ? 0.0
+            : (labelWidths[i] + _pillIconLabelGap + _pillSlack) * expansions[i],
+    ];
+    final totalExtra = extras.fold<double>(0, (sum, extra) => sum + extra);
+    final base = math.max(0.0, (rowWidth - totalExtra) / labelWidths.length);
+    return [for (final extra in extras) base + extra];
+  }
 }
 
-// ─── Navigation Destination ──────────────────────────────────────────────
+/// The colours the pill and its contents are drawn in.
+class _PillPalette {
+  const _PillPalette({
+    required this.fill,
+    required this.border,
+    required this.foreground,
+    required this.inactive,
+  });
 
-class _NavigationDestination extends StatefulWidget {
-  const _NavigationDestination({
+  /// The dark theme lets the cobalt glow through a deeper tint and lifts the
+  /// selected icon and name towards white, as the glass does around it; the
+  /// light theme keeps a pale wash with cobalt type for contrast on white.
+  factory _PillPalette.resolve({
+    required Color accent,
+    required bool isDark,
+    required Color inactive,
+  }) {
+    return isDark
+        ? _PillPalette(
+            fill: accent.withValues(alpha: .20),
+            border: accent.withValues(alpha: .42),
+            foreground: Color.lerp(accent, Colors.white, .55)!,
+            inactive: inactive,
+          )
+        : _PillPalette(
+            fill: accent.withValues(alpha: .10),
+            border: accent.withValues(alpha: .26),
+            foreground: accent,
+            inactive: inactive,
+          );
+  }
+
+  final Color fill;
+  final Color border;
+  final Color foreground;
+  final Color inactive;
+}
+
+// ─── Expanding Destination ───────────────────────────────────────────────
+
+class _ExpandingDestination extends StatelessWidget {
+  const _ExpandingDestination({
     required this.index,
     required this.label,
-    required this.icon,
-    required this.selectedIcon,
-    required this.lottie,
-    required this.glyphScale,
-    required this.restAt,
-    required this.labelFontSize,
+    required this.glyph,
     required this.selected,
-    required this.reduceMotion,
-    required this.accent,
+    required this.expansion,
+    required this.labelWidth,
+    required this.labelStyle,
+    required this.palette,
     required this.onTap,
     super.key,
   });
 
   final int index;
   final String label;
-  final IconData icon;
-  final IconData selectedIcon;
-  final String lottie;
-  final double glyphScale;
-  final double restAt;
-
-  /// The one size every dock label is drawn at, shared by all destinations.
-  final double labelFontSize;
+  final CollegeNavGlyph glyph;
   final bool selected;
-  final bool reduceMotion;
-  final Color accent;
+
+  /// 0 is a plain icon, 1 is the full pill with its name.
+  final double expansion;
+
+  /// Room the name takes inside the full pill.
+  final double labelWidth;
+  final TextStyle labelStyle;
+  final _PillPalette palette;
   final VoidCallback onTap;
 
   @override
-  State<_NavigationDestination> createState() => _NavigationDestinationState();
-}
-
-class _NavigationDestinationState extends State<_NavigationDestination>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _popController;
-  late final Animation<double> _popScale;
-  late final Animation<double> _popLift;
-
-  @override
-  void initState() {
-    super.initState();
-    _popController = AnimationController(
-      vsync: this,
-      duration: AppDurations.dockSelection,
-      value: 1.0,
-    );
-
-    // 1.0 -> 1.10 -> 1.04 -> 1.0: a small rise and settle, never a bounce.
-    _popScale = AppMotion.popScale(_popController);
-
-    _popLift = TweenSequence<double>([
-      TweenSequenceItem(
-        tween: Tween<double>(
-          begin: 0,
-          end: -AppMotion.dockIconLift,
-        ).chain(CurveTween(curve: Curves.easeOutCubic)),
-        weight: 30,
-      ),
-      TweenSequenceItem(
-        tween: Tween<double>(
-          begin: -AppMotion.dockIconLift,
-          end: 0,
-        ).chain(CurveTween(curve: AppCurves.standard)),
-        weight: 70,
-      ),
-    ]).animate(_popController);
-  }
-
-  @override
-  void didUpdateWidget(covariant _NavigationDestination oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // Only the destination that becomes selected reacts to the tap.
-    if (widget.selected && !oldWidget.selected && !widget.reduceMotion) {
-      _popController.forward(from: 0);
-    }
-  }
-
-  @override
-  void dispose() {
-    _popController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final duration = widget.reduceMotion
-        ? Duration.zero
-        : AppDurations.dockSelection;
+    final t = expansion.clamp(0.0, 1.0);
+    final hasLabel = labelWidth > 0;
+    // The name only appears once its pill is more than half open, and is the
+    // first thing to go when the pill closes. Half way between two tabs (a tap
+    // mid-flight, or a finger held mid-swipe) both pills are icon-only, so no
+    // half-cut name is ever left on screen.
+    final reveal = const Interval(_labelRevealStart, 1).transform(t);
+    final labelOpacity = Curves.easeOut.transform(reveal);
+    final iconTint = Color.lerp(palette.inactive, palette.foreground, t)!;
+    // The pill opens around its icon first and makes room for the name only
+    // as the name appears, so it never carries an empty tail.
+    final contentWidth =
+        _pillIconSize +
+        (hasLabel ? (_pillIconLabelGap + labelWidth) * reveal : 0);
 
     return IndexedSemantics(
-      index: widget.index,
+      index: index,
       child: Semantics(
         button: true,
-        selected: widget.selected,
-        label: widget.label,
+        selected: selected,
+        label: label,
         child: ExcludeSemantics(
           child: PressScale(
             pressedScale: .94,
             child: InkWell(
-              key: ValueKey('dock_tap_${widget.label.toLowerCase()}'),
-              onTap: () {
-                HapticFeedback.selectionClick();
-                widget.onTap();
-              },
-              borderRadius: BorderRadius.circular(_dockRadius),
-              splashColor: colors.primary.withValues(alpha: .10),
+              key: ValueKey('dock_tap_${label.toLowerCase()}'),
+              onTap: onTap,
+              customBorder: const StadiumBorder(),
+              splashColor: palette.foreground.withValues(alpha: .10),
               highlightColor: Colors.transparent,
               child: SizedBox(
                 height: AppLayout.navigationBarHeight,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // Icon: pops and lifts when this destination is chosen.
-                    AnimatedBuilder(
-                      animation: _popController,
-                      builder: (context, child) => Transform.translate(
-                        key: ValueKey('dock_icon_lift_${widget.label}'),
-                        offset: Offset(0, _popLift.value),
-                        child: Transform.scale(
-                          key: ValueKey('dock_icon_pop_${widget.label}'),
-                          scale: _popScale.value,
-                          child: child,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final pillWidth = math.min(
+                      constraints.maxWidth - _pillOuterInset * 2,
+                      contentWidth + _pillHorizontalPadding * 2,
+                    );
+                    return Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // The pill: grows with its name and fades as it closes.
+                        if (t > 0)
+                          Opacity(
+                            opacity: t,
+                            child: DecoratedBox(
+                              key: Key('dock_pill_$label'),
+                              decoration: ShapeDecoration(
+                                color: palette.fill,
+                                shape: StadiumBorder(
+                                  side: BorderSide(color: palette.border),
+                                ),
+                              ),
+                              child: SizedBox(
+                                width: math.max(0, pillWidth),
+                                height: _pillHeight,
+                              ),
+                            ),
+                          ),
+                        // Icon, then the name sliding out beside it. The pill's
+                        // own extent is the only clip, so the name is never
+                        // cut short inside a pill that already has room.
+                        ClipRect(
+                          child: SizedBox(
+                            width: math.max(0, pillWidth - _pillOuterInset * 2),
+                            height: _pillHeight,
+                            child: Center(
+                              child: SizedBox(
+                                width: contentWidth,
+                                child: OverflowBox(
+                                  alignment: Alignment.centerLeft,
+                                  maxWidth: double.infinity,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      CollegeNavIcon(
+                                        key: ValueKey('dock_icon_$label'),
+                                        glyph: glyph,
+                                        color: iconTint,
+                                        active: t,
+                                        size: _pillIconSize,
+                                      ),
+                                      if (hasLabel && reveal > 0) ...[
+                                        SizedBox(
+                                          width: _pillIconLabelGap * reveal,
+                                        ),
+                                        SizedBox(
+                                          width: labelWidth * reveal,
+                                          child: _PillLabel(
+                                            label: label,
+                                            width: labelWidth,
+                                            style: labelStyle,
+                                            opacity: labelOpacity,
+                                            slide:
+                                                (1 - labelOpacity) *
+                                                -_pillLabelSlide,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                      child: _DockIcon(
-                        label: widget.label,
-                        icon: widget.icon,
-                        selectedIcon: widget.selectedIcon,
-                        asset: widget.lottie,
-                        glyphScale: widget.glyphScale,
-                        restAt: widget.restAt,
-                        selected: widget.selected,
-                        reduceMotion: widget.reduceMotion,
-                        duration: duration,
-                        accent: widget.accent,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.xxxs),
-                    // Label: keeps its place and gains the accent.
-                    _DockLabel(
-                      label: widget.label,
-                      fontSize: widget.labelFontSize,
-                      selected: widget.selected,
-                      colors: colors,
-                      accent: widget.accent,
-                      duration: duration,
-                    ),
-                    // Active dot.
-                    _DockDot(
-                      label: widget.label,
-                      selected: widget.selected,
-                      accent: widget.accent,
-                      reduceMotion: widget.reduceMotion,
-                    ),
-                  ],
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -580,215 +893,52 @@ class _NavigationDestinationState extends State<_NavigationDestination>
   }
 }
 
-// ─── Dock Icon ───────────────────────────────────────────────────────────
+// ─── Pill Label ──────────────────────────────────────────────────────────
 
-class _DockIcon extends StatelessWidget {
-  const _DockIcon({
+class _PillLabel extends StatelessWidget {
+  const _PillLabel({
     required this.label,
-    required this.icon,
-    required this.selectedIcon,
-    required this.asset,
-    required this.glyphScale,
-    required this.restAt,
-    required this.selected,
-    required this.reduceMotion,
-    required this.duration,
-    required this.accent,
-  });
-
-  final String label;
-  final IconData icon;
-  final IconData selectedIcon;
-  final String asset;
-  final double glyphScale;
-  final double restAt;
-  final bool selected;
-  final bool reduceMotion;
-  final Duration duration;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(
-        begin: 1.0,
-        end: selected ? AppMotion.dockSelectedIconScale : 1.0,
-      ),
-      duration: duration,
-      curve: AppCurves.standard,
-      builder: (context, scale, child) => Transform.scale(
-        key: ValueKey('dock_icon_rest_$label'),
-        scale: scale,
-        child: child,
-      ),
-      // The bundled animation carries the rest-to-selected change instead of
-      // the old outline-to-filled cross-fade: it plays once when the
-      // destination is chosen and holds its final frame.
-      child: DockLottieIcon(
-        asset: asset,
-        label: label,
-        glyphScale: glyphScale,
-        restAt: restAt,
-        selected: selected,
-        reduceMotion: reduceMotion,
-        tint: selected ? accent : colors.onSurfaceVariant,
-        fallbackIcon: selected ? selectedIcon : icon,
-      ),
-    );
-  }
-}
-
-// ─── Dock Label ──────────────────────────────────────────────────────────
-
-/// The single font size every dock label is drawn at.
-///
-/// The names run from "Home" to "Attendance" while every slot is the same
-/// width, so sizing each label on its own shrinks only the long ones and
-/// leaves "Home" visibly larger than "Attendance" — five labels, five
-/// apparent sizes, one row. Measuring the widest name once and handing that
-/// one size to all five keeps the type identical across the strip, and lets
-/// the whole row step down together on a narrow screen or under large text
-/// scaling instead of clipping a single name.
-///
-/// The measurement uses the selected weight, which is the widest the label
-/// ever gets, and the same clamped text scaler the labels render with, so no
-/// label is ever shrunk on its own and the five never drift apart.
-double _sharedLabelFontSize({
-  required BuildContext context,
-  required TextStyle style,
-  required double slotWidth,
-}) {
-  final base = style.fontSize ?? 12;
-  final available = slotWidth - AppSpacing.xxs * 2;
-  if (!available.isFinite || available <= 0) return base;
-
-  final painter = TextPainter(
-    textDirection: TextDirection.ltr,
-    maxLines: 1,
-    textScaler: MediaQuery.textScalerOf(
-      context,
-    ).clamp(maxScaleFactor: _maxLabelTextScaleFactor),
-  );
-  var widest = 0.0;
-  for (final destination in CollegeNavigationBar.destinations) {
-    painter.text = TextSpan(
-      text: destination.label,
-      style: style.copyWith(
-        fontWeight: FontWeight.w700,
-        letterSpacing: _dockLabelLetterSpacing,
-      ),
-    );
-    painter.layout();
-    if (painter.width > widest) widest = painter.width;
-  }
-  painter.dispose();
-
-  if (widest <= available) return base;
-  return base * available / widest;
-}
-
-class _DockLabel extends StatelessWidget {
-  const _DockLabel({
-    required this.label,
-    required this.fontSize,
-    required this.selected,
-    required this.colors,
-    required this.accent,
-    required this.duration,
+    required this.width,
+    required this.style,
+    required this.opacity,
+    required this.slide,
   });
 
   final String label;
 
-  /// Shared with every other destination: one row, one type size.
-  final double fontSize;
+  /// Full width of the name; the pill reveals it from the left.
+  final double width;
+  final TextStyle style;
+  final double opacity;
 
-  final bool selected;
-  final ColorScheme colors;
-  final Color accent;
-  final Duration duration;
+  /// Horizontal offset, so the name slides out from behind the icon.
+  final double slide;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final labelStyle = (theme.textTheme.labelMedium ?? const TextStyle())
-        .copyWith(
-          color: selected ? accent : colors.onSurfaceVariant,
-          fontSize: fontSize,
-          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-          letterSpacing: _dockLabelLetterSpacing,
-          height: 1.1,
-        );
-
-    return MediaQuery.withClampedTextScaling(
-      maxScaleFactor: _maxLabelTextScaleFactor,
-      child: AnimatedOpacity(
-        opacity: selected ? 1.0 : .8,
-        duration: duration,
-        child: AnimatedDefaultTextStyle(
-          duration: duration,
-          curve: AppCurves.standard,
-          style: labelStyle,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
-              child: Text(
-                label,
-                key: Key('dock_label_$label'),
-                maxLines: 1,
-                softWrap: false,
+    return OverflowBox(
+      alignment: Alignment.centerLeft,
+      minWidth: width,
+      maxWidth: width,
+      child: Transform.translate(
+        offset: Offset(slide, 0),
+        child: Opacity(
+          opacity: opacity,
+          child: MediaQuery.withClampedTextScaling(
+            maxScaleFactor: _maxLabelTextScaleFactor,
+            child: SizedBox(
+              width: width,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  label,
+                  key: Key('dock_label_$label'),
+                  style: style,
+                  maxLines: 1,
+                  softWrap: false,
+                ),
               ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ─── Active Dot ──────────────────────────────────────────────────────────
-
-/// The micro dot under the selected destination's label.
-///
-/// Its slot is reserved whether or not the dot is showing, so choosing a
-/// destination never nudges its own label or its neighbours'.
-class _DockDot extends StatelessWidget {
-  const _DockDot({
-    required this.label,
-    required this.selected,
-    required this.accent,
-    required this.reduceMotion,
-  });
-
-  final String label;
-  final bool selected;
-  final Color accent;
-  final bool reduceMotion;
-
-  @override
-  Widget build(BuildContext context) {
-    final duration = reduceMotion ? Duration.zero : AppDurations.dockDot;
-    return SizedBox(
-      height: _dockDotSize + AppSpacing.xxs,
-      width: _dockDotSize,
-      child: Center(
-        child: AnimatedScale(
-          key: Key('dock_dot_scale_$label'),
-          scale: selected ? 1.0 : _dockDotHiddenScale,
-          duration: duration,
-          curve: AppCurves.standard,
-          child: AnimatedOpacity(
-            key: Key('dock_dot_fade_$label'),
-            opacity: selected ? 1.0 : 0.0,
-            duration: duration,
-            child: DecoratedBox(
-              key: Key('dock_dot_$label'),
-              decoration: BoxDecoration(
-                color: accent,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-              ),
-              child: const SizedBox.square(dimension: _dockDotSize),
             ),
           ),
         ),

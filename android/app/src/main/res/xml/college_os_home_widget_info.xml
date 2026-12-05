@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Default 4x2, resizable from 2x2 up. The widget redraws itself at each
+     class boundary / countdown minute (CollegeOsHomeWidgetProvider.kt);
+     updatePeriodMillis is only the system's 30-minute fallback. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/college_os_widget_description"
     android:initialLayout="@layout/college_os_home_widget"
     android:minWidth="250dp"
-    android:minHeight="150dp"
-    android:minResizeWidth="220dp"
-    android:minResizeHeight="130dp"
-    android:previewLayout="@layout/college_os_home_widget"
+    android:minHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:previewImage="@drawable/college_os_widget_preview"
+    android:previewLayout="@layout/college_os_home_widget_preview"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen" />

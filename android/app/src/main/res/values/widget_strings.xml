@@ -1,8 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CollegeOS</string>
-    <string name="college_os_widget_description">Next class and today’s attendance</string>
-    <string name="widget_next_class">NEXT CLASS</string>
-    <string name="widget_today_attendance">TODAY’S ATTENDANCE</string>
-    <string name="widget_open_to_refresh">Open CollegeOS to refresh</string>
+    <string name="college_os_widget_description">Next class and today’s timetable</string>
+    <string name="widget_next_class">UP NEXT</string>
+    <string name="widget_later_today">LATER TODAY</string>
+    <string name="widget_last_class">Last class today</string>
+    <string name="widget_open_app">Open CollegeOS</string>
+    <string name="widget_open_to_refresh">to load your timetable</string>
+    <!-- Sample classes for the widget picker preview only. -->
+    <string name="widget_preview_badge" translatable="false">in 25 min</string>
+    <string name="widget_preview_title" translatable="false">Data Structures</string>
+    <string name="widget_preview_time" translatable="false">10:00 – 10:50 AM</string>
+    <string name="widget_preview_room" translatable="false">Room B-204</string>
+    <string name="widget_preview_row_1" translatable="false">Digital Electronics</string>
+    <string name="widget_preview_row_2" translatable="false">Engineering Maths</string>
+    <string name="widget_preview_row_3" translatable="false">Technical Writing</string>
+    <string name="widget_preview_time_1" translatable="false">11:00 AM</string>
+    <string name="widget_preview_time_2" translatable="false">12:00 PM</string>
+    <string name="widget_preview_time_3" translatable="false">2:30 PM</string>
+    <string name="widget_preview_room_1" translatable="false">"  ·  Lab 2"</string>
+    <string name="widget_preview_room_2" translatable="false">"  ·  A-101"</string>
+    <string name="widget_preview_progress" translatable="false">1 of 4 done</string>
 </resources>

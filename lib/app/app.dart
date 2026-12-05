@@ -38,6 +38,7 @@ class _CollegeOsAppState extends ConsumerState<CollegeOsApp>
     with WidgetsBindingObserver {
   late final AutomaticBackupCoordinator _automaticBackups;
   StreamSubscription<IncomingBackupEvent>? _incomingBackupSubscription;
+  StreamSubscription<Uri?>? _homeWidgetLaunches;
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   bool _notificationsInitialized = false;
   bool _refreshingNotifications = false;
@@ -55,6 +56,7 @@ class _CollegeOsAppState extends ConsumerState<CollegeOsApp>
     unawaited(incomingBackups.initialize());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initializeNotifications());
+      unawaited(_listenForHomeWidgetLaunches());
       // Feedback written while offline goes out once the app is running. With
       // nothing queued this reads one file and makes no request.
       unawaited(ref.read(feedbackQueueProvider).flush());
@@ -88,6 +90,34 @@ class _CollegeOsAppState extends ConsumerState<CollegeOsApp>
         ).showSnackBar(SnackBar(content: Text(message)));
       });
     }
+  }
+
+  /// A tap on the home-screen widget opens the Timetable tab, on a cold start
+  /// (after onboarding state is known, like a shared backup) and while
+  /// running.
+  Future<void> _listenForHomeWidgetLaunches() async {
+    try {
+      final subscription = await ref
+          .read(collegeHomeWidgetServiceProvider)
+          .listenForLaunches(() => unawaited(_openTimetableFromWidget()));
+      if (!mounted) {
+        await subscription?.cancel();
+        return;
+      }
+      _homeWidgetLaunches = subscription;
+    } catch (_) {
+      // The widget is optional; the app opens on its usual tab instead.
+    }
+  }
+
+  Future<void> _openTimetableFromWidget() async {
+    try {
+      if (await ref.read(onboardingCompletedProvider.future) != true) return;
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    ref.read(appRouterProvider).go(RoutePaths.timetable);
   }
 
   Future<void> _initializeNotifications() async {
@@ -147,6 +177,10 @@ class _CollegeOsAppState extends ConsumerState<CollegeOsApp>
   /// Rebuilds Android's disposable alarm projection whenever the app returns
   /// to the foreground. Android and device vendors can drop or defer alarms
   /// while the app is idle; persisted reminder intent remains authoritative.
+  /// Coming back (often from Android's battery or alarm settings) also tops
+  /// the 14-day class-reminder window up with a fresh clock, and the
+  /// coordinator reschedules every class alarm if exact-alarm access changed
+  /// meanwhile.
   Future<void> _refreshNotificationSchedules() async {
     if (_refreshingNotifications || !mounted) return;
     _refreshingNotifications = true;
@@ -176,6 +210,7 @@ class _CollegeOsAppState extends ConsumerState<CollegeOsApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_incomingBackupSubscription?.cancel());
+    unawaited(_homeWidgetLaunches?.cancel());
     unawaited(_automaticBackups.dispose());
     super.dispose();
   }

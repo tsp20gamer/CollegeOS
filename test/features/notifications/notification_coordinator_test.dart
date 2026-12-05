@@ -173,11 +173,9 @@ void main() {
 
     await coordinator.initialize((_) {});
 
-    expect(
-      platform.cancelled,
-      [(type: NotificationEntityType.task, id: 999)],
-      reason: 'a valid class projection must survive the startup sweep',
-    );
+    expect(platform.cancelled, [
+      (type: NotificationEntityType.task, id: 999),
+    ], reason: 'a valid class projection must survive the startup sweep');
   });
 
   test(
@@ -372,6 +370,110 @@ void main() {
       expect(platform.scheduled, contains(9));
     },
   );
+
+  test('one failing class alarm does not stop the rest', () async {
+    final platform = _FakePlatform();
+    final coordinator = NotificationCoordinator(
+      platform: platform,
+      tasks: _FakeTasks(const []),
+      exams: _FakeExams(const []),
+      settings: _FakeSettings(enabled: true),
+      now: () => now,
+    );
+    final reminders = [
+      for (var id = 32; id < 37; id++)
+        _classReminder(id: id, minutesBefore: id),
+    ];
+    platform.failingIds.add(
+      notificationId(NotificationEntityType.classReminder, 33),
+    );
+
+    await coordinator.syncClassReminders(reminders);
+
+    expect(platform.scheduled, hasLength(4));
+    final report = coordinator.lastClassSync!;
+    expect(report.scheduled, 4);
+    expect(report.failed, 1);
+    expect(report.exact, isTrue);
+    expect(report.nextReminderAt, reminders.first.scheduledAt);
+
+    // The failed alarm is retried on the next sync instead of being treated
+    // as already scheduled.
+    platform.failingIds.clear();
+    await coordinator.syncClassReminders(reminders);
+    expect(platform.scheduled, hasLength(5));
+  });
+
+  test('exact-alarm access changing reschedules every class alarm', () async {
+    final platform = _FakePlatform()..exact = false;
+    final coordinator = NotificationCoordinator(
+      platform: platform,
+      tasks: _FakeTasks(const []),
+      exams: _FakeExams(const []),
+      settings: _FakeSettings(enabled: true),
+      now: () => now,
+    );
+    final reminders = [
+      _classReminder(id: 64, minutesBefore: 10),
+      _classReminder(id: 65, minutesBefore: 20),
+    ];
+    await coordinator.syncClassReminders(reminders);
+    expect(platform.scheduleCalls, 2);
+    for (final reminder in reminders) {
+      final id = notificationId(reminder.type, reminder.entityId);
+      platform.pendingItems.add((id: id, payload: 'classReminder:$id'));
+    }
+
+    // Nothing changed: nothing is rescheduled.
+    await coordinator.syncClassReminders(reminders);
+    expect(platform.scheduleCalls, 2);
+
+    // The student allowed exact alarms in Android settings: the delayed alarms
+    // are replaced with exact ones.
+    platform.exact = true;
+    await coordinator.syncClassReminders(reminders);
+    expect(platform.scheduleCalls, 4);
+    expect(coordinator.lastClassSync!.exact, isTrue);
+  });
+
+  test('the refresh nudge is not counted as a class reminder', () async {
+    final platform = _FakePlatform();
+    final coordinator = NotificationCoordinator(
+      platform: platform,
+      tasks: _FakeTasks(const []),
+      exams: _FakeExams(const []),
+      settings: _FakeSettings(enabled: true),
+      now: () => now,
+    );
+    final nudge = _classReminder(
+      id: classReminderRefreshKey,
+      minutesBefore: 60 * 24 * 10,
+    );
+    final reminder = _classReminder(id: 64, minutesBefore: 10);
+    await coordinator.syncClassReminders([reminder, nudge]);
+    expect(platform.scheduled, hasLength(2));
+    expect(coordinator.lastClassSync!.scheduled, 1);
+    expect(coordinator.lastClassSync!.nextReminderAt, reminder.scheduledAt);
+  });
+
+  test('a test reminder is scheduled one minute ahead', () async {
+    final platform = _FakePlatform();
+    final coordinator = NotificationCoordinator(
+      platform: platform,
+      tasks: _FakeTasks(const []),
+      exams: _FakeExams(const []),
+      settings: _FakeSettings(enabled: true),
+      now: () => now,
+    );
+    expect(await coordinator.scheduleTestReminder(), isTrue);
+    expect(platform.testReminders, [now.add(const Duration(minutes: 1))]);
+
+    platform
+      ..allowed = false
+      ..permissionChangesAllowed = false;
+    expect(await coordinator.scheduleTestReminder(), isFalse);
+    expect(platform.testReminders, hasLength(1));
+  });
 }
 
 final class _FakePlatform implements NotificationPlatform {
@@ -382,6 +484,10 @@ final class _FakePlatform implements NotificationPlatform {
   int permissionRequests = 0;
   int exactAlarmPermissionRequests = 0;
   int testNotifications = 0;
+  bool? exact = true;
+  int scheduleCalls = 0;
+  final Set<int> failingIds = {};
+  final List<DateTime> testReminders = [];
   final Map<int, CollegeOsNotification> scheduled = {};
   final List<({NotificationEntityType type, int id})> cancelled = [];
   final List<PendingCollegeOsNotification> pendingItems = [];
@@ -417,8 +523,10 @@ final class _FakePlatform implements NotificationPlatform {
 
   @override
   Future<void> schedule(CollegeOsNotification notification) async {
-    scheduled[notificationId(notification.type, notification.entityId)] =
-        notification;
+    scheduleCalls++;
+    final id = notificationId(notification.type, notification.entityId);
+    if (failingIds.contains(id)) throw StateError('alarm limit reached');
+    scheduled[id] = notification;
   }
 
   @override
@@ -433,6 +541,28 @@ final class _FakePlatform implements NotificationPlatform {
   @override
   Future<List<PendingCollegeOsNotification>> pending() async =>
       List.of(pendingItems);
+
+  @override
+  Future<bool?> canScheduleExactAlarms() async => exact;
+
+  @override
+  Future<ReminderDeliveryHealth> deliveryHealth() async => (
+    notificationsAllowed: allowed,
+    exactAlarmsAllowed: exact,
+    batteryUnrestricted: true,
+    manufacturer: 'Xiaomi',
+  );
+
+  @override
+  Future<void> requestBatteryOptimizationExemption() async {}
+
+  @override
+  Future<void> openBackgroundStartSettings() async {}
+
+  @override
+  Future<void> scheduleTestReminder(DateTime at) async {
+    testReminders.add(at);
+  }
 }
 
 final class _FakeSettings implements SettingsRepository {

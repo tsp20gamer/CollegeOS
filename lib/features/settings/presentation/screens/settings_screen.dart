@@ -5,6 +5,7 @@ import 'package:college_os/core/theme/dimensions.dart';
 import 'package:college_os/core/theme/spacing.dart';
 import 'package:college_os/features/backup/application/backup_providers.dart';
 import 'package:college_os/features/notifications/application/notification_providers.dart';
+import 'package:college_os/features/notifications/presentation/reminder_health_section.dart';
 import 'package:college_os/features/notifications/domain/class_reminder_preset.dart';
 import 'package:college_os/features/notifications/presentation/class_reminder_time_sheet.dart';
 import 'package:college_os/features/home_widget/application/home_widget_providers.dart';
@@ -677,9 +678,11 @@ class SettingsScreen extends ConsumerWidget {
                     icon: const Icon(Icons.open_in_new_rounded),
                     label: const Text('Open Android notification settings'),
                   ),
+                  const SizedBox(height: AppSpacing.md),
+                  const ReminderHealthSection(),
                   const SizedBox(height: AppSpacing.sm),
                   Text(
-                    'Task, exam, class and pending-attendance reminders stay on this device. A class reminder is projected for its next occurrence and skips holidays, closures and cancelled classes. Attendance reminders arrive 15 minutes after the last class, and only the next eligible day is scheduled. Reminders refresh when you use CollegeOS, and precise alarm access improves delivery while the phone is idle.',
+                    'Task, exam, class and pending-attendance reminders stay on this device. Class reminders are set two weeks ahead and skip holidays, closures and cancelled classes. Attendance reminders arrive 15 minutes after the last class, and only the next eligible day is scheduled. Opening CollegeOS tops them up again, and exact alarms plus unrestricted battery keep them on time while the phone is idle.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),

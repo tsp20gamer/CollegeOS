@@ -20,6 +20,21 @@ const int defaultClassReminderMinutesBefore = 10;
 /// time the app runs.
 const int maxClassReminderLookaheadDays = 21;
 
+/// How many days of class reminders are kept scheduled with Android at once.
+///
+/// Every class occurrence inside this window gets its own alarm, so reminders
+/// keep arriving for two weeks even if CollegeOS is never opened, rebooted
+/// phones included (the alarms are restored at boot). Each launch, resume and
+/// timetable change tops the window up again.
+const int classReminderHorizonDays = 14;
+
+/// Upper bound on class alarms CollegeOS keeps pending at once.
+///
+/// Android caps an app at 500 pending alarms (some phones lower), and task,
+/// exam and attendance reminders share that budget, so the soonest class
+/// reminders win when a very dense timetable would exceed this.
+const int maxScheduledClassReminders = 150;
+
 /// Reminder choices offered for a timetable class.
 enum ClassReminderPreset {
   off,

@@ -7,6 +7,7 @@ import 'package:college_os/core/services/notifications/notification_platform.dar
 import 'package:college_os/features/exams/domain/exam_repository.dart';
 import 'package:college_os/features/settings/domain/settings_repository.dart';
 import 'package:college_os/features/tasks/domain/task_repository.dart';
+import 'package:flutter/foundation.dart';
 
 final class NotificationCoordinator {
   NotificationCoordinator({
@@ -30,6 +31,8 @@ final class NotificationCoordinator {
   CollegeOsNotification? _attendanceReminder;
   Future<void> _attendanceQueue = Future.value();
   Map<int, CollegeOsNotification> _classReminders = const {};
+  bool? _classRemindersExact;
+  ClassReminderSyncReport? _lastClassSync;
   Future<void> _classQueue = Future.value();
 
   Future<void> syncAttendanceReminder(CollegeOsNotification? reminder) {
@@ -119,13 +122,19 @@ final class NotificationCoordinator {
     await _cancelAllCollegeOsPending();
   }
 
-  /// Projects each class's reminder into one Android alarm.
+  /// Projects class reminders into Android alarms.
   ///
-  /// [reminders] is the complete desired set for the class namespace, so this
-  /// cancels class alarms that are no longer wanted (a removed class, a
-  /// disabled reminder, a past occurrence) and schedules the rest. Like the
-  /// attendance reminder, calls are serialized and the projection is rebuilt
-  /// whenever the timetable, calendar or clock changes.
+  /// [reminders] is the complete desired set for the class namespace (every
+  /// occurrence in the rolling window plus the refresh nudge), so this cancels
+  /// class alarms that are no longer wanted (a removed class, a disabled
+  /// reminder, a past occurrence) and schedules the rest. Calls are serialized
+  /// and the projection is rebuilt whenever the timetable, calendar or clock
+  /// changes and whenever the app starts or returns to the foreground.
+  ///
+  /// One failing alarm never stops the rest: each is scheduled on its own, and
+  /// the outcome is kept in [lastClassSync] for Reminder health. When Android's
+  /// exact-alarm access changes between syncs, every alarm is scheduled again
+  /// so none stays on the delayed mode it was first given.
   Future<void> syncClassReminders(List<CollegeOsNotification> reminders) {
     final operation = _classQueue.then((_) async {
       final settings = await _settings.get();
@@ -145,25 +154,92 @@ final class NotificationCoordinator {
             parsed.type != NotificationEntityType.classReminder) {
           continue;
         }
-        final id = notificationId(parsed.type, parsed.entityId);
-        if (desired.containsKey(id)) {
-          stillPending.add(id);
-        } else {
+        if (desired.containsKey(pending.id)) {
+          stillPending.add(pending.id);
+          continue;
+        }
+        try {
           await _platform.cancel(parsed.type, parsed.entityId);
+        } catch (error) {
+          debugPrint('Could not cancel class reminder ${pending.id}: $error');
         }
       }
+      bool? exact;
+      try {
+        exact = await _platform.canScheduleExactAlarms();
+      } catch (_) {
+        exact = null;
+      }
+      final modeChanged = exact != _classRemindersExact;
+      final scheduled = <int, CollegeOsNotification>{};
+      var failed = 0;
       for (final entry in desired.entries) {
         final unchanged = _classReminders[entry.key] == entry.value;
-        if (unchanged && stillPending.contains(entry.key)) continue;
-        await _platform.schedule(entry.value);
+        if (!modeChanged && unchanged && stillPending.contains(entry.key)) {
+          scheduled[entry.key] = entry.value;
+          continue;
+        }
+        try {
+          await _platform.schedule(entry.value);
+          scheduled[entry.key] = entry.value;
+        } catch (error) {
+          failed++;
+          debugPrint('Could not schedule class reminder ${entry.key}: $error');
+        }
       }
-      _classReminders = desired;
+      _classReminders = scheduled;
+      _classRemindersExact = exact;
+      DateTime? next;
+      for (final reminder in scheduled.values) {
+        if (reminder.entityId == classReminderRefreshKey) continue;
+        if (next == null || reminder.scheduledAt.isBefore(next)) {
+          next = reminder.scheduledAt;
+        }
+      }
+      final classCount = scheduled.values
+          .where((reminder) => reminder.entityId != classReminderRefreshKey)
+          .length;
+      _lastClassSync = (
+        at: _now(),
+        scheduled: classCount,
+        failed: failed,
+        nextReminderAt: next,
+        exact: exact,
+      );
+      debugPrint(
+        'CollegeOS class reminders: $classCount scheduled, $failed failed, '
+        'next ${next?.toIso8601String() ?? 'none'}, '
+        'exact ${exact ?? 'unknown'}.',
+      );
     });
     _classQueue = operation.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
     );
     return operation;
+  }
+
+  /// Schedules every class reminder again on the next sync, for example after
+  /// the student returns from Android's settings.
+  void invalidateClassReminders() {
+    _classReminders = const {};
+  }
+
+  /// The most recent class-reminder sync, or `null` before the first one.
+  ClassReminderSyncReport? get lastClassSync => _lastClassSync;
+
+  /// Schedules a test reminder one minute from now through the alarm path.
+  Future<bool> scheduleTestReminder() async {
+    var allowed = await _platform.notificationsEnabled();
+    if (!allowed) {
+      await _platform.requestPermission();
+      allowed = await _platform.notificationsEnabled();
+    }
+    if (!allowed) return false;
+    await _platform.scheduleTestReminder(
+      _now().add(const Duration(minutes: 1)),
+    );
+    return true;
   }
 
   Future<void> syncTask({

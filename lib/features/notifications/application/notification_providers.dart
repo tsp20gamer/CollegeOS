@@ -65,6 +65,13 @@ final notificationDeliveryStatusProvider =
       );
     });
 
+/// Android's current delivery state for Reminder health. Invalidate it to
+/// read again, for example after returning from Android's settings.
+final reminderDeliveryHealthProvider =
+    FutureProvider.autoDispose<ReminderDeliveryHealth>(
+      (ref) => ref.watch(notificationPlatformProvider).deliveryHealth(),
+    );
+
 final notificationPermissionControllerProvider =
     AsyncNotifierProvider<NotificationPermissionController, void>(
       NotificationPermissionController.new,
@@ -82,7 +89,9 @@ final class NotificationPermissionController extends AsyncNotifier<void> {
           .read(notificationCoordinatorProvider)
           .enableWithPermission();
     });
-    ref.invalidate(notificationDeliveryStatusProvider);
+    ref
+      ..invalidate(notificationDeliveryStatusProvider)
+      ..invalidate(reminderDeliveryHealthProvider);
     return !state.hasError && granted;
   }
 
@@ -91,7 +100,9 @@ final class NotificationPermissionController extends AsyncNotifier<void> {
     state = await AsyncValue.guard(
       ref.read(notificationCoordinatorProvider).disable,
     );
-    ref.invalidate(notificationDeliveryStatusProvider);
+    ref
+      ..invalidate(notificationDeliveryStatusProvider)
+      ..invalidate(reminderDeliveryHealthProvider);
     return !state.hasError;
   }
 
@@ -109,6 +120,8 @@ final class NotificationPermissionController extends AsyncNotifier<void> {
       // look like an empty plan and cancel a valid reminder.
       final classReminders = ref.read(pendingClassRemindersProvider);
       if (classReminders != null) {
+        // Repair means "set every alarm again", not "top up what changed".
+        coordinator.invalidateClassReminders();
         await coordinator.syncClassReminders(classReminders);
       }
       final attendanceInputsReady =
@@ -122,7 +135,9 @@ final class NotificationPermissionController extends AsyncNotifier<void> {
         );
       }
     });
-    ref.invalidate(notificationDeliveryStatusProvider);
+    ref
+      ..invalidate(notificationDeliveryStatusProvider)
+      ..invalidate(reminderDeliveryHealthProvider);
     return !state.hasError;
   }
 

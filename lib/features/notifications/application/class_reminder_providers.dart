@@ -29,10 +29,12 @@ final pendingClassRemindersProvider = Provider<List<CollegeOsNotification>?>((
   if (snapshot == null || semester == null || entries == null || now == null) {
     return null;
   }
-  return ClassReminderPlan.next(
+  final reminders = ClassReminderPlan.next(
     snapshot: snapshot,
     semester: semester,
     entries: entries,
     now: now,
   );
+  final nudge = ClassReminderPlan.refreshNudge(reminders: reminders, now: now);
+  return nudge == null ? reminders : [...reminders, nudge];
 });

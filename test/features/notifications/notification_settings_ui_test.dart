@@ -127,6 +127,26 @@ final class _TestNotificationPlatform implements NotificationPlatform {
 
   @override
   Future<List<PendingCollegeOsNotification>> pending() async => const [];
+
+  @override
+  Future<bool?> canScheduleExactAlarms() async => true;
+
+  @override
+  Future<ReminderDeliveryHealth> deliveryHealth() async => (
+    notificationsAllowed: true,
+    exactAlarmsAllowed: true,
+    batteryUnrestricted: true,
+    manufacturer: null,
+  );
+
+  @override
+  Future<void> requestBatteryOptimizationExemption() async {}
+
+  @override
+  Future<void> openBackgroundStartSettings() async {}
+
+  @override
+  Future<void> scheduleTestReminder(DateTime at) async {}
 }
 
 Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {

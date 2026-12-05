@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
@@ -6,11 +8,21 @@ import '../domain/home_widget_projection.dart';
 
 const collegeHomeWidgetProviderName = 'CollegeOsHomeWidgetProvider';
 
+/// The link a tap on the widget opens CollegeOS with (set in
+/// CollegeOsHomeWidgetProvider.kt).
+final collegeHomeWidgetTimetableUri = Uri.parse('collegeos://widget/timetable');
+
 abstract interface class HomeWidgetPlatformAdapter {
   Future<void> save(String key, String value);
   Future<void> update();
   Future<bool> supportsPinning();
   Future<void> requestPin();
+
+  /// The widget link CollegeOS was started from, or `null`.
+  Future<Uri?> initialLaunchUri();
+
+  /// Widget taps while CollegeOS is already running.
+  Stream<Uri?> get launches;
 }
 
 final class AndroidHomeWidgetPlatformAdapter
@@ -32,6 +44,13 @@ final class AndroidHomeWidgetPlatformAdapter
   @override
   Future<void> requestPin() =>
       HomeWidget.requestPinWidget(androidName: collegeHomeWidgetProviderName);
+
+  @override
+  Future<Uri?> initialLaunchUri() =>
+      HomeWidget.initiallyLaunchedFromHomeWidget();
+
+  @override
+  Stream<Uri?> get launches => HomeWidget.widgetClicked;
 }
 
 enum HomeWidgetPinResult { requested, unsupported, unavailable }
@@ -72,6 +91,31 @@ final class CollegeHomeWidgetService {
       return HomeWidgetPinResult.unavailable;
     }
   }
+
+  /// Calls [onTimetable] when CollegeOS was opened from the widget, now or
+  /// later. Nothing happens off Android or when the widget plugin is absent.
+  Future<StreamSubscription<Uri?>?> listenForLaunches(
+    void Function() onTimetable,
+  ) async {
+    if (!_isAndroid) return null;
+    try {
+      // Also probes the plugin: the click stream is only listened to when the
+      // method channel answered, so a missing plugin never reports an error.
+      if (isTimetableLaunch(await _platform.initialLaunchUri())) onTimetable();
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+    return _platform.launches.listen((uri) {
+      if (isTimetableLaunch(uri)) onTimetable();
+    }, onError: (Object _) {});
+  }
+
+  static bool isTimetableLaunch(Uri? uri) =>
+      uri != null &&
+      uri.scheme == collegeHomeWidgetTimetableUri.scheme &&
+      uri.host == collegeHomeWidgetTimetableUri.host;
 
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;

@@ -10,8 +10,8 @@ import 'package:college_os/core/theme/dimensions.dart';
 import 'package:college_os/core/theme/radius.dart';
 import 'package:college_os/core/theme/spacing.dart';
 import 'package:college_os/features/onboarding/data/drift_onboarding_repository.dart';
-import 'package:college_os/shared/widgets/press_scale.dart';
 import 'package:college_os/features/onboarding/domain/college_setup.dart';
+import 'package:college_os/shared/widgets/college_nav_icons.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -20,7 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 void main() {
-  testWidgets('renders an edge-to-edge bar with every destination labelled', (
+  testWidgets('renders a floating glass dock with an expanding-label pill', (
     tester,
   ) async {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
@@ -112,74 +112,66 @@ void main() {
       reason: 'content must clear the dock plus the gap below it',
     );
 
-    // Every destination keeps its label, always.
+    // Every destination is present. Only the selected one carries its name,
+    // inside the pill; the rest are icons.
     for (final destination in CollegeNavigationBar.destinations) {
       expect(find.byKey(destination.key), findsOneWidget);
-      expect(
-        destination.restAt,
-        1.0,
-        reason:
-            '${destination.label} draws itself in from a blank first frame, so '
-            'it must rest on its finished frame instead',
-      );
-      expect(
-        find.byKey(Key('dock_label_${destination.label}')),
-        findsOneWidget,
-      );
-      expect(find.text(destination.label), findsOneWidget);
-      final labelRect = tester.getRect(
-        find.byKey(Key('dock_label_${destination.label}')),
-      );
-      expect(labelRect.left, greaterThanOrEqualTo(barRect.left));
-      expect(labelRect.right, lessThanOrEqualTo(barRect.right));
     }
+    // Each destination draws its own CollegeOS glyph.
+    expect(
+      CollegeNavigationBar.destinations.map((d) => d.glyph).toSet(),
+      hasLength(CollegeNavigationBar.destinations.length),
+    );
+    _expectExpanded(tester, 'Home');
+    final homeLabelRect = tester.getRect(
+      find.byKey(const Key('dock_label_Home')),
+    );
+    final homePillRect = tester.getRect(
+      find.byKey(const Key('dock_pill_Home')),
+    );
+    expect(homePillRect.contains(homeLabelRect.center), isTrue);
+    expect(homePillRect.left, greaterThanOrEqualTo(barRect.left));
+    expect(homePillRect.right, lessThanOrEqualTo(barRect.right));
+    expect(homePillRect.height, lessThan(barRect.height));
+    expect(find.text('Home'), findsOneWidget);
     // Settings is no longer a destination.
     expect(find.byKey(const Key('nav_settings')), findsNothing);
     expect(find.text('More'), findsNothing);
 
-    final colors = Theme.of(
-      tester.element(find.byType(CollegeNavigationBar)),
-    ).colorScheme;
-    // Every destination's glyph is a bundled animation painted in the one
-    // accent the Material icon it replaced used.
-    expect(
-      _dockIconTint(tester, 'Home'),
-      ColorFilter.mode(colors.primary, BlendMode.srcIn),
-    );
-
-    // Selection is minimal: a cobalt icon and label with a tiny cobalt dot
-    // underneath. No capsule is painted behind the selected destination.
-    expect(find.byKey(const Key('navigation_bar_indicator')), findsNothing);
-    final homeLabel = tester.getRect(find.byKey(const Key('dock_label_Home')));
-    final homeDot = tester.getRect(find.byKey(const Key('dock_dot_Home')));
-    expect(homeDot.width, closeTo(4, .5));
-    expect(
-      homeDot.center.dx,
-      closeTo(homeLabel.center.dx, .5),
-      reason: 'the dot sits under its own label',
-    );
-    expect(homeDot.top, greaterThanOrEqualTo(homeLabel.bottom));
-    expect(homeDot.center.dy, lessThan(barRect.bottom));
-    expect(_activeDotScale(tester, 'Home'), 1.0);
-    expect(_activeDotOpacity(tester, 'Home'), 1.0);
-    for (final destination in CollegeNavigationBar.destinations) {
-      if (destination.label == 'Home') {
-        continue;
-      }
-      expect(
-        _activeDotScale(tester, destination.label),
-        .2,
-        reason: '${destination.label} is not the selected destination',
-      );
-      expect(_activeDotOpacity(tester, destination.label), 0.0);
+    final theme = Theme.of(tester.element(find.byType(CollegeNavigationBar)));
+    final colors = theme.colorScheme;
+    // Every destination's glyph is painted in one colour: the pill's
+    // foreground and solid when selected, a muted outline otherwise.
+    expect(_dockIconTint(tester, 'Home'), _selectedTint(theme));
+    expect(_dockIconActive(tester, 'Home'), 1.0);
+    // The expanded slot is wider than the icon-only ones, which share the rest
+    // of the row equally.
+    final homeSlot = tester.getRect(find.byKey(const Key('nav_home')));
+    final iconSlots = [
+      for (final destination in CollegeNavigationBar.destinations.skip(1))
+        tester.getRect(find.byKey(destination.key)).width,
+    ];
+    expect(homeSlot.width, greaterThan(iconSlots.first));
+    for (final width in iconSlots) {
+      expect(width, closeTo(iconSlots.first, .01));
+      expect(width, greaterThanOrEqualTo(44));
+    }
+    for (final destination in CollegeNavigationBar.destinations.skip(1)) {
+      _expectCollapsed(tester, destination.label);
       expect(
         _dockIconTint(tester, destination.label),
-        ColorFilter.mode(colors.onSurfaceVariant, BlendMode.srcIn),
+        colors.onSurfaceVariant,
         reason: 'inactive icons stay muted',
+      );
+      expect(
+        _dockIconActive(tester, destination.label),
+        0.0,
+        reason: 'inactive icons are outlines',
       );
     }
 
-    // Selecting a destination slides the indicator and runs the short page move.
+    // Selecting a destination hands the pill over and runs the short page move.
+    final tasksIconWidth = tester.getRect(find.byKey(const Key('nav_tasks')));
     await tester.tap(find.byKey(const Key('nav_tasks')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -190,20 +182,16 @@ void main() {
         .dx;
     expect(pageOffset, greaterThan(0));
     expect(pageOffset, lessThan(.012));
-    // Mid-flight the tapped icon is popped and lifted, while every other
-    // destination stays exactly where it was.
-    expect(_popScale(tester, 'Tasks'), greaterThan(1.0));
-    expect(_iconLift(tester, 'Tasks'), lessThan(0));
-    expect(_popScale(tester, 'Home'), 1.0);
-    expect(_iconLift(tester, 'Home'), 0.0);
+    // Mid-flight both pills are on screen: Tasks growing, Home shrinking.
+    expect(_pillOpacity(tester, 'Tasks'), inExclusiveRange(0, 1));
+    expect(_pillOpacity(tester, 'Home'), inExclusiveRange(0, 1));
+    expect(
+      tester.getRect(find.byKey(const Key('nav_tasks'))).width,
+      greaterThan(tasksIconWidth.width),
+    );
     await _pumpFrames(tester);
-    expect(_popScale(tester, 'Tasks'), 1.0);
-    expect(_iconLift(tester, 'Tasks'), 0.0);
-    expect(_iconRestScale(tester, 'Tasks'), AppMotion.dockSelectedIconScale);
-    expect(_activeDotScale(tester, 'Tasks'), 1.0);
-    expect(_activeDotOpacity(tester, 'Tasks'), 1.0);
-    expect(_activeDotScale(tester, 'Home'), .2);
-    expect(_activeDotOpacity(tester, 'Home'), 0.0);
+    _expectExpanded(tester, 'Tasks');
+    _expectCollapsed(tester, 'Home');
     expect(
       tester
           .widget<SlideTransition>(find.byKey(const Key('dock_page_motion')))
@@ -212,15 +200,9 @@ void main() {
       Offset.zero,
     );
     // Every destination resolves to the one Electric Cobalt accent.
-    expect(
-      _dockIconTint(tester, 'Tasks'),
-      ColorFilter.mode(
-        Theme.of(
-          tester.element(find.byKey(const Key('nav_tasks'))),
-        ).extension<FeatureColors>()!.tasks.accent,
-        BlendMode.srcIn,
-      ),
-    );
+    expect(_dockIconTint(tester, 'Tasks'), _selectedTint(theme));
+    expect(_dockIconActive(tester, 'Tasks'), 1.0);
+    expect(_dockIconActive(tester, 'Home'), 0.0);
     expect(
       Theme.of(
         tester.element(find.byKey(const Key('nav_tasks'))),
@@ -251,9 +233,8 @@ void main() {
     await tester.tap(find.byKey(const Key('nav_timetable')));
     await _pumpFrames(tester);
     expect(find.text('A practical view of your week.'), findsOneWidget);
-    expect(_activeDotScale(tester, 'Timetable'), 1.0);
-    expect(_activeDotOpacity(tester, 'Timetable'), 1.0);
-    expect(_activeDotScale(tester, 'Tasks'), .2);
+    _expectExpanded(tester, 'Timetable');
+    _expectCollapsed(tester, 'Tasks');
 
     // Settings is reachable from every destination header, and it is the only
     // control there: the notes shortcut never appears on a tab again.
@@ -336,9 +317,8 @@ void main() {
     expect(find.text('Search PDFs'), findsOneWidget);
     // Search lives under the Notes branch, so the bar stays available.
     expect(find.byType(CollegeNavigationBar), findsOneWidget);
-    expect(_activeDotScale(tester, 'Notes'), 1.0);
-    expect(_activeDotOpacity(tester, 'Notes'), 1.0);
-    expect(_activeDotScale(tester, 'Home'), .2);
+    _expectExpanded(tester, 'Notes');
+    _expectCollapsed(tester, 'Home');
 
     // Unscoped search must not trigger per-subject indexing work, and must be
     // leavable without the Android back gesture.
@@ -366,50 +346,18 @@ void main() {
     );
 
     await tester.pumpWidget(bar(0));
-    expect(_activeDotScale(tester, 'Home'), 1.0);
-    expect(_activeDotOpacity(tester, 'Home'), 1.0);
+    _expectExpanded(tester, 'Home');
 
-    // With animations disabled the dot lands on the new destination in a single
-    // frame instead of animating, and the icon never pops.
+    // With animations disabled the pill lands on the new destination in a
+    // single frame instead of growing, and nothing is left animating.
     await tester.pumpWidget(bar(2));
     await tester.pump();
-    expect(_activeDotScale(tester, 'Timetable'), 1.0);
-    expect(_activeDotOpacity(tester, 'Timetable'), 1.0);
-    expect(_activeDotScale(tester, 'Home'), .2);
-    expect(_activeDotOpacity(tester, 'Home'), 0.0);
-    expect(
-      _iconRestScale(tester, 'Timetable'),
-      AppMotion.dockSelectedIconScale,
-    );
-    expect(_popScale(tester, 'Timetable'), 1.0);
-    expect(_iconLift(tester, 'Timetable'), 0.0);
+    _expectExpanded(tester, 'Timetable');
+    _expectCollapsed(tester, 'Home');
+    expect(tester.hasRunningAnimations, isFalse);
 
-    final iconScales = tester.widgetList<TweenAnimationBuilder<double>>(
-      find.descendant(
-        of: find.byType(PressScale),
-        matching: find.byType(TweenAnimationBuilder<double>),
-      ),
-    );
-    expect(iconScales, isNotEmpty);
-    expect(
-      iconScales.every((tween) => tween.duration == Duration.zero),
-      isTrue,
-    );
-    // Scoped past the bar's own Material wrapper, which animates its text
-    // style independently of the destinations.
-    final labelStyles = tester.widgetList<AnimatedDefaultTextStyle>(
-      find.descendant(
-        of: find.byType(PressScale),
-        matching: find.byType(AnimatedDefaultTextStyle),
-      ),
-    );
-    expect(labelStyles, hasLength(CollegeNavigationBar.destinations.length));
-    expect(
-      labelStyles.every((style) => style.duration == Duration.zero),
-      isTrue,
-    );
     // Reduced motion changes none of the glass: the dock keeps its blur and its
-    // hairline rim, and the dot is the only selected-state decoration.
+    // hairline rim.
     expect(
       find.descendant(
         of: find.byKey(const Key('navigation_bar_surface')),
@@ -429,7 +377,53 @@ void main() {
     expect(rimDecoration.boxShadow, isNull);
   });
 
-  testWidgets('labels stay inside the bar at a large text scale', (
+  testWidgets('a tap mid-motion retargets the pill without a jump', (
+    tester,
+  ) async {
+    var selected = 0;
+    late StateSetter setOuter;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            setOuter = setState;
+            return Scaffold(
+              bottomNavigationBar: CollegeNavigationBar(
+                selectedIndex: selected,
+                onSelected: (index) => setState(() => selected = index),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    final barRect = tester.getRect(
+      find.byKey(const Key('navigation_bar_surface')),
+    );
+    double rowWidth() => CollegeNavigationBar.destinations
+        .map((d) => tester.getRect(find.byKey(d.key)).width)
+        .fold(0, (sum, width) => sum + width);
+    final fullRow = rowWidth();
+
+    await tester.tap(find.byKey(const Key('nav_timetable')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    // The row always fills the dock exactly while slots trade width.
+    expect(rowWidth(), closeTo(fullRow, .5));
+    setOuter(() => selected = 4);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(rowWidth(), closeTo(fullRow, .5));
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    _expectExpanded(tester, 'Notes');
+    _expectCollapsed(tester, 'Timetable');
+    _expectCollapsed(tester, 'Home');
+    final pill = tester.getRect(find.byKey(const Key('dock_pill_Notes')));
+    expect(pill.right, lessThanOrEqualTo(barRect.right));
+  });
+
+  testWidgets('the selected name stays inside the bar at a large text scale', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 640);
@@ -437,87 +431,87 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MediaQuery(
-          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
-          child: Scaffold(
-            bottomNavigationBar: CollegeNavigationBar(
-              selectedIndex: 1,
-              onSelected: (_) {},
+    for (var index = 0; index < 5; index++) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: Scaffold(
+              bottomNavigationBar: CollegeNavigationBar(
+                selectedIndex: index,
+                onSelected: (_) {},
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+      await tester.pumpAndSettle();
 
-    expect(tester.takeException(), isNull);
-    final barRect = tester.getRect(
-      find.byKey(const Key('navigation_bar_surface')),
-    );
-    for (final destination in CollegeNavigationBar.destinations) {
+      expect(tester.takeException(), isNull);
+      final barRect = tester.getRect(
+        find.byKey(const Key('navigation_bar_surface')),
+      );
+      final destination = CollegeNavigationBar.destinations[index];
       final label = find.byKey(Key('dock_label_${destination.label}'));
       expect(label, findsOneWidget, reason: '${destination.label} label');
       final labelRect = tester.getRect(label);
-      expect(
-        labelRect.right,
-        lessThanOrEqualTo(barRect.right),
-        reason: '${destination.label} label must stay inside the bar',
+      final pillRect = tester.getRect(
+        find.byKey(Key('dock_pill_${destination.label}')),
       );
-      expect(
-        labelRect.left,
-        greaterThanOrEqualTo(barRect.left),
-        reason: '${destination.label} label must stay inside the bar',
-      );
+      for (final rect in [labelRect, pillRect]) {
+        expect(
+          rect.right,
+          lessThanOrEqualTo(barRect.right),
+          reason: '${destination.label} must stay inside the bar',
+        );
+        expect(
+          rect.left,
+          greaterThanOrEqualTo(barRect.left),
+          reason: '${destination.label} must stay inside the bar',
+        );
+      }
+      // Icon-only slots never shrink below a comfortable touch target.
+      for (final other in CollegeNavigationBar.destinations) {
+        if (other.label == destination.label) continue;
+        expect(
+          tester.getRect(find.byKey(other.key)).width,
+          greaterThanOrEqualTo(44),
+        );
+      }
     }
-
-    // The row steps down together: one shared size, no label left oversized.
-    final styles = tester
-        .widgetList<AnimatedDefaultTextStyle>(
-          find.descendant(
-            of: find.byType(PressScale),
-            matching: find.byType(AnimatedDefaultTextStyle),
-          ),
-        )
-        .map((widget) => widget.style.fontSize)
-        .toSet();
-    expect(styles, hasLength(1));
-    expect(styles.single, isNotNull);
   });
 
-  testWidgets('all five dock labels share one type size', (tester) async {
+  testWidgets('every destination names itself at one type size', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          bottomNavigationBar: CollegeNavigationBar(
-            selectedIndex: 0,
-            onSelected: (_) {},
+    final sizes = <double?>{};
+    for (var index = 0; index < 5; index++) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            bottomNavigationBar: CollegeNavigationBar(
+              selectedIndex: index,
+              onSelected: (_) {},
+            ),
           ),
         ),
-      ),
-    );
-
-    final sizes = tester
-        .widgetList<AnimatedDefaultTextStyle>(
-          find.descendant(
-            of: find.byType(PressScale),
-            matching: find.byType(AnimatedDefaultTextStyle),
-          ),
-        )
-        .map((widget) => widget.style.fontSize)
-        .toList();
-
-    expect(sizes, hasLength(CollegeNavigationBar.destinations.length));
-    // "Home" and "Attendance" are very different widths. Sizing each name on
-    // its own leaves the short one larger; one measured size for the whole row
-    // keeps all five reading at the same scale.
-    expect(sizes.toSet(), hasLength(1));
-    expect(sizes.first, isNotNull);
+      );
+      await tester.pumpAndSettle();
+      final label = CollegeNavigationBar.destinations[index].label;
+      sizes.add(
+        tester
+            .widget<Text>(find.byKey(Key('dock_label_$label')))
+            .style!
+            .fontSize,
+      );
+    }
+    expect(sizes, hasLength(1));
+    expect(sizes.single, isNotNull);
   });
 
   testWidgets('floats as a translucent glass dock in both themes', (
@@ -576,16 +570,30 @@ void main() {
       expect(rim.border, isNotNull);
       expect(rim.gradient, isNull);
 
-      // Five equal slots, every label present and inside the dock.
+      // The pill is a tinted stadium of the accent with a soft accent rim.
+      final accent = rendered
+          .extension<FeatureColors>()!
+          .of(AppFeature.values.first)
+          .accent;
+      final pill =
+          tester
+                  .widget<DecoratedBox>(find.byKey(const Key('dock_pill_Home')))
+                  .decoration
+              as ShapeDecoration;
+      expect(pill.shape, isA<StadiumBorder>());
+      expect(pill.color!.a, inExclusiveRange(0, .3));
+      expect(pill.color!.withValues(alpha: 1), accent.withValues(alpha: 1));
+
+      // Every destination present, the selected pill and name inside the dock.
       final barRect = tester.getRect(surface);
       for (final destination in CollegeNavigationBar.destinations) {
         expect(find.byKey(destination.key), findsOneWidget);
-        final label = find.byKey(Key('dock_label_${destination.label}'));
-        expect(label, findsOneWidget);
-        final labelRect = tester.getRect(label);
-        expect(labelRect.left, greaterThanOrEqualTo(barRect.left));
-        expect(labelRect.right, lessThanOrEqualTo(barRect.right));
       }
+      final labelRect = tester.getRect(
+        find.byKey(const Key('dock_label_Home')),
+      );
+      expect(labelRect.left, greaterThanOrEqualTo(barRect.left));
+      expect(labelRect.right, lessThanOrEqualTo(barRect.right));
     }
   });
 }
@@ -601,44 +609,48 @@ double _dockRadius(WidgetTester tester) {
   return (clip.borderRadius as BorderRadius).topLeft.x;
 }
 
-/// The colour filter a destination's dock animation is painted through.
-ColorFilter? _dockIconTint(WidgetTester tester, String label) => tester
-    .widget<ColorFiltered>(
-      find.descendant(
-        of: find.byKey(ValueKey('dock_icon_rest_$label')),
-        matching: find.byType(ColorFiltered),
-      ),
-    )
-    .colorFilter;
+/// The colour the selected icon and name are drawn in.
+Color _selectedTint(ThemeData theme) {
+  final accent =
+      theme.extension<FeatureColors>()?.of(AppFeature.values.first).accent ??
+      theme.colorScheme.primary;
+  return theme.brightness == Brightness.dark
+      ? Color.lerp(accent, Colors.white, .55)!
+      : accent;
+}
 
-/// Scale the destination's active dot paints with.
-double _activeDotScale(WidgetTester tester, String label) => tester
-    .widget<AnimatedScale>(find.byKey(Key('dock_dot_scale_$label')))
-    .scale;
+/// The colour a destination's glyph is painted in.
+Color _dockIconTint(WidgetTester tester, String label) => tester
+    .widget<CollegeNavIcon>(find.byKey(ValueKey('dock_icon_$label')))
+    .color;
 
-/// Opacity the destination's active dot paints with.
-double _activeDotOpacity(WidgetTester tester, String label) => tester
-    .widget<AnimatedOpacity>(find.byKey(Key('dock_dot_fade_$label')))
-    .opacity;
+/// How solid a destination's glyph is drawn: 0 outline, 1 solid.
+double _dockIconActive(WidgetTester tester, String label) => tester
+    .widget<CollegeNavIcon>(find.byKey(ValueKey('dock_icon_$label')))
+    .active;
 
-/// Scale of a destination icon's tap pop, 1.0 at rest.
-double _popScale(WidgetTester tester, String label) => tester
-    .widget<Transform>(find.byKey(ValueKey('dock_icon_pop_$label')))
-    .transform
-    .getMaxScaleOnAxis();
+/// Opacity the destination's pill paints with, 0 when it has no pill.
+double _pillOpacity(WidgetTester tester, String label) {
+  final pill = find.byKey(Key('dock_pill_$label'));
+  if (pill.evaluate().isEmpty) return 0;
+  return tester
+      .widget<Opacity>(
+        find.ancestor(of: pill, matching: find.byType(Opacity)).first,
+      )
+      .opacity;
+}
 
-/// Vertical lift of a destination icon's tap pop, in logical pixels.
-double _iconLift(WidgetTester tester, String label) => tester
-    .widget<Transform>(find.byKey(ValueKey('dock_icon_lift_$label')))
-    .transform
-    .getTranslation()
-    .y;
+/// The destination is the full pill with its name showing.
+void _expectExpanded(WidgetTester tester, String label) {
+  expect(_pillOpacity(tester, label), 1.0, reason: '$label pill');
+  expect(find.byKey(Key('dock_label_$label')), findsOneWidget);
+}
 
-/// Resting scale of a destination's icon.
-double _iconRestScale(WidgetTester tester, String label) => tester
-    .widget<Transform>(find.byKey(ValueKey('dock_icon_rest_$label')))
-    .transform
-    .getMaxScaleOnAxis();
+/// The destination is a plain icon: no pill, no name.
+void _expectCollapsed(WidgetTester tester, String label) {
+  expect(find.byKey(Key('dock_pill_$label')), findsNothing, reason: label);
+  expect(find.byKey(Key('dock_label_$label')), findsNothing, reason: label);
+}
 
 /// Advances past the selection animation and the Scaffold's FAB segue.
 ///

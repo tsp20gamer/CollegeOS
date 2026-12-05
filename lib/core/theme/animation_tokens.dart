@@ -35,6 +35,12 @@ abstract final class AppDurations {
   /// it needs the extra time to read as one continuous slide.
   static const dayPillGlide = Duration(milliseconds: 260);
 
+  /// Duration of the dock's expanding-label pill moving between destinations.
+  ///
+  /// Long enough for one pill to visibly hand its width to the next, short
+  /// enough to finish while the page underneath is still settling.
+  static const dockExpand = Duration(milliseconds: 360);
+
   /// Duration for a day change's content cross-fade.
   static const dayContent = Duration(milliseconds: 220);
 }
@@ -42,6 +48,9 @@ abstract final class AppDurations {
 abstract final class AppCurves {
   static const standard = Curves.easeOutCubic;
   static const emphasized = Curves.easeInOutCubicEmphasized;
+
+  /// The dock pill's grow-and-shrink: a quick start that eases into place.
+  static const dockExpand = Curves.easeInOutCubicEmphasized;
 
   /// A gentle deceleration for the dock hide/show.
   static const dockReveal = Curves.easeOutQuart;

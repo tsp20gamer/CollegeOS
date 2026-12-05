@@ -2,9 +2,18 @@
 <resources>
     <color name="ic_launcher_background">#040508</color>
     <color name="collegeos_launch_background">#03091E</color>
-    <color name="widget_surface">#FFFDF8</color>
-    <color name="widget_on_surface">#1A1B21</color>
-    <color name="widget_on_surface_variant">#5E606B</color>
-    <color name="widget_primary">#4758D6</color>
-    <color name="widget_outline">#E4E2EA</color>
+    <!-- Home-screen widget: the app's dark-navy glass, the same on light and
+         dark home screens (dark text-on-glass reads on any wallpaper). -->
+    <color name="widget_glass_start">#F21C2844</color>
+    <color name="widget_glass_end">#F20C1222</color>
+    <color name="widget_glass_rim">#2EA9C4FF</color>
+    <color name="widget_divider">#1FFFFFFF</color>
+    <color name="widget_on_surface">#F4F7FD</color>
+    <color name="widget_on_surface_variant">#B3BDD1</color>
+    <color name="widget_on_surface_muted">#7F8BA3</color>
+    <color name="widget_primary">#7CB4FF</color>
+    <color name="widget_badge_fill">#3360A5FA</color>
+    <color name="widget_badge_text">#D3E6FF</color>
+    <color name="widget_badge_live_fill">#334ADE80</color>
+    <color name="widget_badge_live_text">#BFF7D2</color>
 </resources>

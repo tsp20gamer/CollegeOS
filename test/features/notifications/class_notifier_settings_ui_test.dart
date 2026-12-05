@@ -40,17 +40,16 @@ void main() {
     expect(tester.widget<Switch>(switchFinder).value, isTrue);
     expect(find.textContaining('10 min before every class'), findsOneWidget);
 
-    // Startup projected an alarm for each class that carries a reminder.
-    expect(
-      platform.pendingItems.map(
-        (item) => parseNotificationPayload(item.payload),
-      ),
-      containsAll(
-        classIds.map(
-          (id) => (type: NotificationEntityType.classReminder, entityId: id),
-        ),
-      ),
-    );
+    // Startup projected alarms for every class that carries a reminder.
+    final projected = [
+      for (final item in platform.pendingItems)
+        if (parseNotificationPayload(item.payload) case (
+          type: NotificationEntityType.classReminder,
+          :final entityId,
+        ))
+          classReminderEntryIdOf(entityId),
+    ];
+    expect(projected, containsAll(classIds));
 
     // A custom time is saved from the shared picker.
     await _scrollUntilFound(
@@ -92,11 +91,9 @@ void main() {
     await tester.pumpAndSettle();
 
     final applied = await database.select(database.timetableEntries).get();
-    expect(
-      applied.map((row) => row.reminderMinutesBefore).toSet(),
-      {20},
-      reason: 'every class now uses the class-notifier time',
-    );
+    expect(applied.map((row) => row.reminderMinutesBefore).toSet(), {
+      20,
+    }, reason: 'every class now uses the class-notifier time');
     expect(find.text('Reminder time applied to 2 classes.'), findsOneWidget);
 
     // Switching the notifier off silences classes and clears their pending
@@ -120,7 +117,8 @@ void main() {
     expect(
       platform.cancelled
           .where((entry) => entry.type == NotificationEntityType.classReminder)
-          .map((entry) => entry.id)
+          .map((entry) => classReminderEntryIdOf(entry.id))
+          .nonNulls
           .toSet(),
       classIds.toSet(),
       reason: 'both class alarms are cancelled when the notifier goes off',
@@ -324,4 +322,24 @@ final class _TestNotificationPlatform implements NotificationPlatform {
   @override
   Future<List<PendingCollegeOsNotification>> pending() async =>
       List.of(pendingItems);
+
+  @override
+  Future<bool?> canScheduleExactAlarms() async => true;
+
+  @override
+  Future<ReminderDeliveryHealth> deliveryHealth() async => (
+    notificationsAllowed: true,
+    exactAlarmsAllowed: true,
+    batteryUnrestricted: true,
+    manufacturer: null,
+  );
+
+  @override
+  Future<void> requestBatteryOptimizationExemption() async {}
+
+  @override
+  Future<void> openBackgroundStartSettings() async {}
+
+  @override
+  Future<void> scheduleTestReminder(DateTime at) async {}
 }

@@ -1,11 +1,14 @@
 package com.collegeos.app
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
@@ -68,6 +71,41 @@ class MainActivity : FlutterActivity() {
                             "appNotificationsEnabled" to appNotificationsEnabled,
                             "channelEnabled" to channelEnabled,
                         ))
+                    }
+                    "getReminderHealth" -> {
+                        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+                        val exactAlarmsAllowed =
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                (getSystemService(ALARM_SERVICE) as AlarmManager)
+                                    .canScheduleExactAlarms()
+                            } else {
+                                true
+                            }
+                        result.success(mapOf(
+                            "exactAlarmsAllowed" to exactAlarmsAllowed,
+                            "ignoringBatteryOptimizations" to
+                                powerManager.isIgnoringBatteryOptimizations(packageName),
+                            "manufacturer" to Build.MANUFACTURER,
+                        ))
+                    }
+                    "requestIgnoreBatteryOptimizations" -> {
+                        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+                        if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
+                            startFirstAvailable(
+                                listOf(
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                        data = Uri.parse("package:$packageName")
+                                    },
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                    appDetailsIntent(),
+                                ),
+                            )
+                        }
+                        result.success(null)
+                    }
+                    "openBackgroundStartSettings" -> {
+                        startFirstAvailable(backgroundStartIntents() + appDetailsIntent())
+                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
@@ -132,6 +170,72 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }.start()
+    }
+
+    private fun appDetailsIntent() =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+
+    /**
+     * Phone makers that stop background apps unless the user allows it.
+     * These screens are not public Android API, so each is tried in turn and
+     * the app-info page is the fallback.
+     */
+    private fun backgroundStartIntents(): List<Intent> {
+        fun component(pkg: String, cls: String) =
+            Intent().setComponent(ComponentName(pkg, cls))
+        return when (Build.MANUFACTURER.lowercase(Locale.ROOT)) {
+            "xiaomi", "redmi", "poco" -> listOf(
+                component(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                ),
+            )
+            "oppo", "realme", "oneplus" -> listOf(
+                component(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+                ),
+                component(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.startupapp.StartupAppListActivity",
+                ),
+                component(
+                    "com.oplus.safecenter",
+                    "com.oplus.safecenter.startupapp.StartupAppListActivity",
+                ),
+            )
+            "vivo", "iqoo" -> listOf(
+                component(
+                    "com.vivo.permissionmanager",
+                    "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+                ),
+                component(
+                    "com.iqoo.secure",
+                    "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+                ),
+            )
+            "samsung" -> listOf(
+                component(
+                    "com.samsung.android.lool",
+                    "com.samsung.android.sm.battery.ui.BatteryActivity",
+                ),
+            )
+            else -> emptyList()
+        }
+    }
+
+    private fun startFirstAvailable(intents: List<Intent>) {
+        for (intent in intents) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Exception) {
+                // Not on this phone, or not exported to other apps: try the next.
+            }
+        }
+        throw IllegalStateException("No settings screen is available.")
     }
 
     @Suppress("DEPRECATION")

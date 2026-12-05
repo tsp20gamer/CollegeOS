@@ -311,11 +311,10 @@ void main() {
           .select(database.timetableEntries)
           .get();
       expect(savedEntries, hasLength(2));
-      expect(
-        savedEntries.map((row) => row.reminderMinutesBefore).toList(),
-        [15, 45],
-        reason: 'both classes keep the reminder they were saved with',
-      );
+      expect(savedEntries.map((row) => row.reminderMinutesBefore).toList(), [
+        15,
+        45,
+      ], reason: 'both classes keep the reminder they were saved with');
 
       await tester.ensureVisible(find.byTooltip('Class actions').first);
       await tester.tap(find.byTooltip('Class actions').first);
@@ -420,6 +419,26 @@ final class _NoopNotificationPlatform implements NotificationPlatform {
 
   @override
   Future<List<PendingCollegeOsNotification>> pending() async => const [];
+
+  @override
+  Future<bool?> canScheduleExactAlarms() async => true;
+
+  @override
+  Future<ReminderDeliveryHealth> deliveryHealth() async => (
+    notificationsAllowed: true,
+    exactAlarmsAllowed: true,
+    batteryUnrestricted: true,
+    manufacturer: null,
+  );
+
+  @override
+  Future<void> requestBatteryOptimizationExemption() async {}
+
+  @override
+  Future<void> openBackgroundStartSettings() async {}
+
+  @override
+  Future<void> scheduleTestReminder(DateTime at) async {}
 }
 
 Future<void> _openAddForm(WidgetTester tester) async {

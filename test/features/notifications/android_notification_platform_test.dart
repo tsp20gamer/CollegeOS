@@ -194,4 +194,27 @@ void main() {
         .toList();
     expect(modes, ['exactAllowWhileIdle', 'inexactAllowWhileIdle']);
   });
+
+  test(
+    'the one-minute test reminder takes the same exact/fallback path',
+    () async {
+      exactAlarmAllowed = true;
+      exactAlarmRejected = true;
+      final platform = AndroidNotificationPlatform();
+
+      await platform.scheduleTestReminder(
+        DateTime.now().add(const Duration(minutes: 1)),
+      );
+
+      final modes = calls
+          .where((call) => call.method == 'zonedSchedule')
+          .map(
+            (call) =>
+                ((call.arguments! as Map<dynamic, dynamic>)['platformSpecifics']
+                    as Map<dynamic, dynamic>)['scheduleMode'],
+          )
+          .toList();
+      expect(modes, ['exactAllowWhileIdle', 'inexactAllowWhileIdle']);
+    },
+  );
 }
