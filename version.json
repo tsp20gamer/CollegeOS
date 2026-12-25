@@ -1,6 +1,6 @@
 {
-  "latest_version": "1.16.0",
+  "latest_version": "1.17.0",
   "apk_url": "https://apicollegeos.steja3471.workers.dev/?download=1",
-  "changelog": "• Feedback & ideas screen with offline outbox, screenshot attachments & anonymous mode\n• My feedback screen to track status and developer replies\n• Scanned-PDF OCR fix for release builds with automatic retry\n• Lightweight reader for large PDFs with smooth scrolling and memory budget\n• Reliable on-time offline reminder delivery with exact alarm scheduling",
+  "changelog": "• Expanding bottom navigation dock with custom icons, swipe-between-tabs & haptics\n• Original CollegeOS launcher icon fitted across adaptive & legacy densities\n• Home-screen widget now shows current/next class & today's timetable with attendance\n• Offline notification reliability: exact-alarm scheduling & reminder health diagnostics",
   "force_update": false
 }
